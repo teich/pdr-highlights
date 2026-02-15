@@ -35,28 +35,18 @@ Delivery sequence source:
    - Deterministic constants/config pinned for regression runs.
 
 ## Functional Test Scenarios
-### Full Mode Scenarios
-1. Single-file full mode with auto trim enabled:
-   - Verify one output generated.
-   - Verify leading/trailing non-driving windows are trimmed.
-   - Verify overlay appears and audio is continuous.
-2. Single-file full mode with auto trim disabled:
-   - Verify one output generated.
-   - Verify timeline is not auto-trimmed.
-3. Multi-file full mode batch:
-   - Verify one output per input file.
-   - Verify per-file status updates and isolated failures.
-
-### Highlights Mode Scenarios
-1. Single-file highlights mode:
-   - Verify one highlights output generated.
-   - Verify duration budget and ordering behavior.
-2. Multi-file highlights mode batch (MVP per-file behavior):
-   - Verify one highlights output per input file.
-   - Verify no combined reel is produced in MVP.
-3. Queue interaction:
-   - Verify cancel operation transitions job state cleanly.
-   - Verify retry of failed file does not require app restart.
+### Extraction and Planning Scenarios (Current Milestone)
+1. Single-file extraction:
+   - Verify telemetry track discovery (`adrv` + `adco`).
+   - Verify resolved required channels are shown.
+   - Verify feature timeline preview is produced.
+2. Multi-file extraction:
+   - Verify each file is processed independently.
+   - Verify one file failure does not block later files.
+3. Alias resolution:
+   - Verify canonical/legacy tags resolve for required channels.
+4. Feature timeline sanity:
+   - Verify timeline has plausible values (rpm, g, controls) on known fixture.
 
 ## Determinism Regression Tests
 1. Re-run identical job inputs/settings at least 3 times:
@@ -105,14 +95,14 @@ Delivery sequence source:
 ## Acceptance Checklist Mapped to PRD
 | Requirement ID | Requirement | Validation |
 |---|---|---|
-| PRD-01 | Full mode outputs one file per input with auto-trim toggle | Full mode scenarios 1-3 |
-| PRD-02 | Highlights mode MVP is per-file output only | Highlights scenarios 1-2 |
+| PRD-01 | Full mode outputs one file per input with auto-trim toggle | Pending render-stage validation |
+| PRD-02 | Highlights mode MVP is per-file output only | Pending planner/render validation |
 | PRD-03 | Preset-only controls | UI/behavior verification in full + highlights runs |
-| PRD-04 | Default export is source-matched HEVC | Export metadata validation on produced files |
+| PRD-04 | Default export is source-matched HEVC | Pending render-stage validation |
 | PRD-05 | Deterministic reproducible results | Determinism regression suite |
 | PRD-06 | New deterministic rules-based highlight engine | Segment behavior + deterministic checks |
 | PRD-07 | Local-only processing | No network dependency in processing paths |
-| PRD-08 | Queue with per-file status and errors | Queue interaction + batch scenarios |
+| PRD-08 | Clear processing status and errors | Extraction and planning scenario checks |
 | PRD-09 | Apple Silicon, macOS 26+ baseline | Environment baseline verification |
 
 ## Exit Criteria for MVP Validation

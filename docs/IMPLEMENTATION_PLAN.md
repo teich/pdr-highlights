@@ -1,7 +1,7 @@
 # CaddyVideoOverlay Implementation Plan
 
-Version: 0.1  
-Status: Locked for MVP execution  
+Version: 0.2  
+Status: Active execution (checkpointed)  
 Last Updated: 2026-02-15
 
 ## Summary
@@ -16,12 +16,40 @@ Architecture source:
 
 Validation source:
 - [TEST_PLAN.md](./TEST_PLAN.md)
+- [CHECKPOINT.md](./CHECKPOINT.md)
 
 ## Execution Constraints
 1. Keep scope strictly within PRD MVP.
 2. Preserve stable interfaces defined in `ARCHITECTURE.md`.
 3. Maintain deterministic behavior as a first-class objective.
 4. Use local-only processing and Apple Silicon acceleration paths.
+
+## Progress Checkpoint (2026-02-15)
+### Completed
+1. Chunk 0: Documentation baseline created and cross-referenced.
+2. Chunk 1 (re-scoped UX):
+   - Single-window drag/drop UI.
+   - Mode selector and process action.
+   - In-app copyable diagnostic panels.
+3. Chunk 2 (core extraction milestone):
+   - MP4 structure traversal to telemetry track.
+   - `adco` metadata parsing (`adud`, `adcr`, `adcp`).
+   - Sample/chunk mapping from `stsz/stsc/stco|co64`.
+   - Packet header and payload preview decoding.
+   - Required-channel alias resolution.
+   - Per-second feature timeline preview.
+
+### Verified On Real Input
+1. Required channels resolved:
+   - speed, throttle, brake, engineSpeed, latAccel, lonAccel.
+2. Feature timeline generated with plausible values:
+   - nonzero rpm, brake/throttle activity, and g-bucket values.
+
+### Deferred/Removed
+1. Queue-oriented shell and debug copy path removed to keep MVP focused on extraction/planning iteration.
+2. Legacy debug panels replaced by two stable panels:
+   - Resolved required channels
+   - Feature timeline preview
 
 ## Chunked Delivery Plan (0 through 6)
 ### Chunk 0: Documentation Baseline
@@ -34,66 +62,63 @@ Exit Criteria:
 1. All four docs exist and are internally consistent.
 2. Team agrees implementation can start without additional design decisions.
 
-### Chunk 1: App Shell and Queue Skeleton
+### Chunk 1: App Shell (Completed)
 Scope:
-1. Replace starter UI with:
-   - import controls (file/folder)
-   - mode selector
-   - output folder selector
-   - queue list with status/progress
-2. Implement core job state model and queue lifecycle transitions.
-3. Wire placeholder pipeline stages with dry-run execution.
+1. Replace starter UI with single-window drag/drop flow.
+2. Add mode selector and process action.
+3. Add status/progress and copyable in-app diagnostics.
 
 Exit Criteria:
-1. User can enqueue and run dry-run jobs in both modes.
-2. Queue state transitions work per-file and support cancellation.
-3. UI shows per-file status without crashes.
+1. User can drop files and run extraction without crashes.
+2. UI exposes deterministic, copyable extraction/planning feedback.
 
-### Chunk 2: Telemetry Extraction Core
+### Chunk 2: Telemetry Extraction Core (Completed)
 Scope:
 1. Implement telemetry extraction pipeline for supported AliveDrive MP4 inputs.
 2. Validate required telemetry channels and timing anchors.
 3. Emit structured diagnostics on unsupported/corrupt inputs.
+4. Produce per-second feature bucket preview for planning.
 
 Exit Criteria:
 1. Extractor returns normalized `TelemetrySession` for canonical fixtures.
 2. Missing/invalid telemetry path returns classified errors.
 3. Extraction outputs are stable and usable by downstream planners.
+4. Required channels resolve through canonical + legacy aliases.
 
-### Chunk 3: Full Mode End-to-End
+### Chunk 3: Full Mode Planning and Trims (In Progress)
 Scope:
-1. Implement drive activity detection and non-driving trim window generation.
-2. Support auto trim toggle behavior.
-3. Implement full mode render pipeline with overlay and default HEVC export.
+1. Implement drive activity detection and non-driving trim window generation from feature buckets.
+2. Add trim-window preview and thresholds for tuning.
+3. Support auto trim toggle behavior in planned output model.
 
 Exit Criteria:
-1. One output per input is generated in full mode.
-2. Auto trim on/off behavior is correct and testable.
-3. Output has overlay + audio continuity and valid playback.
+1. Trim windows are generated deterministically from extracted features.
+2. Auto trim on/off behavior is correct and testable at planning layer.
+3. Planning output is stable and ready for render integration.
 
-### Chunk 4: Highlights Mode End-to-End
+### Chunk 4: Highlights Planner
 Scope:
 1. Implement deterministic highlights selection service.
 2. Build segment planning with budget enforcement and stable tie-breaks.
-3. Render highlights outputs per file with overlay.
+3. Surface planner preview for validation.
 
 Exit Criteria:
-1. One highlights output per input file is generated.
+1. Planner emits deterministic highlight segments per input.
 2. Repeated runs on same input/settings yield deterministic segment boundaries.
 3. Outputs respect target duration budget and sequencing rules.
 
-### Chunk 5: Batch Hardening and UX Polish
+### Chunk 5: Render Integration
 Scope:
-1. Improve per-file error clarity and diagnostics visibility.
-2. Add retry for failed items and robust cancel behavior.
-3. Improve queue usability and completion affordances.
+1. Integrate AVFoundation rendering for full + highlights planned segments.
+2. Add telemetry overlay composition.
+3. Enforce source-matched HEVC defaults.
 
 Exit Criteria:
-1. Batch processing remains stable across mixed good/bad inputs.
-2. Failed items can be retried without relaunch.
-3. Users can quickly identify success outputs and failure reasons.
+1. Rendered outputs are produced for full and highlights modes.
+2. Overlay values align with extracted telemetry timeline.
+3. Outputs play back with expected audio/video continuity.
 
-### Chunk 6: Quality Gate and Release Prep
+### Chunk 6: Hardening and Release Prep
 Scope:
 1. Execute full `TEST_PLAN.md` matrix.
 2. Measure performance/memory on Apple Silicon target hardware.
@@ -110,7 +135,7 @@ Exit Criteria:
 3. Highlights mode outputs per-file deterministic highlights.
 4. Preset-only controls are functional and clear.
 5. Default export is source-matched HEVC.
-6. Queue handles single and batch flows with per-file status/errors.
+6. Single-window processing flow is stable and clear.
 7. Test plan acceptance checklist passes.
 8. No unresolved MVP decisions remain.
 
@@ -132,8 +157,8 @@ Exit Criteria:
 2. Mitigation: define explicit rounding/tie rules and regression-test segment boundaries.
 
 ### Chunk 5 Risks
-1. Risk: queue deadlocks or cancellation races under load.
-2. Mitigation: actor-backed coordinator and stress tests with mixed batches.
+1. Risk: overlay/timing drift after planner-to-render integration.
+2. Mitigation: add timeline spot-check tests before enabling export by default.
 
 ### Chunk 6 Risks
 1. Risk: quality gate reveals late regressions.

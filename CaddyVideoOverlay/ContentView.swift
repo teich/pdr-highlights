@@ -10,21 +10,20 @@ struct ContentView: View {
                 Text("CaddyVideoOverlay")
                     .font(.largeTitle.weight(.semibold))
 
-                Text("Drop one or more MP4 files, choose mode, then extract telemetry features.")
+                Text("Drop MP4 files, choose mode, then export.")
                     .foregroundStyle(.secondary)
 
                 dropZone
                 modeRow
                 filesList
                 progressSection
-                resolvedChannelsPanel
-                featureTimelinePanel
+                highlightSegmentsPanel
                 actionRow
             }
             .frame(maxWidth: .infinity, alignment: .leading)
             .padding(20)
         }
-        .frame(minWidth: 760, minHeight: 580)
+        .frame(minWidth: 760, minHeight: 560)
     }
 
     private var dropZone: some View {
@@ -109,10 +108,10 @@ struct ContentView: View {
         }
     }
 
-    private var resolvedChannelsPanel: some View {
-        GroupBox("Resolved Required Channels") {
-            if viewModel.resolvedChannelLines.isEmpty {
-                Text("No channel resolution yet")
+    private var highlightSegmentsPanel: some View {
+        GroupBox("Highlights Segment Preview") {
+            if viewModel.highlightSegmentLines.isEmpty {
+                Text("No highlight segment preview yet")
                     .foregroundStyle(.secondary)
                     .frame(maxWidth: .infinity, alignment: .leading)
             } else {
@@ -120,47 +119,18 @@ struct ContentView: View {
                     HStack {
                         Spacer()
                         Button("Copy") {
-                            copyResolvedChannelsToClipboard()
+                            copyHighlightSegmentsToClipboard()
                         }
                         .buttonStyle(.bordered)
                         .controlSize(.small)
                     }
 
                     ScrollView {
-                        Text(viewModel.resolvedChannelLines.joined(separator: "\n"))
+                        Text(viewModel.highlightSegmentLines.joined(separator: "\n"))
                             .font(.system(.caption, design: .monospaced))
                             .frame(maxWidth: .infinity, alignment: .leading)
                     }
-                    .frame(minHeight: 80, maxHeight: 150)
-                    .textSelection(.enabled)
-                }
-            }
-        }
-    }
-
-    private var featureTimelinePanel: some View {
-        GroupBox("Feature Timeline Preview") {
-            if viewModel.featureTimelineLines.isEmpty {
-                Text("No feature timeline yet")
-                    .foregroundStyle(.secondary)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-            } else {
-                VStack(alignment: .leading, spacing: 8) {
-                    HStack {
-                        Spacer()
-                        Button("Copy") {
-                            copyFeatureTimelineToClipboard()
-                        }
-                        .buttonStyle(.bordered)
-                        .controlSize(.small)
-                    }
-
-                    ScrollView {
-                        Text(viewModel.featureTimelineLines.joined(separator: "\n"))
-                            .font(.system(.caption, design: .monospaced))
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                    }
-                    .frame(minHeight: 120, maxHeight: 260)
+                    .frame(minHeight: 100, maxHeight: 220)
                     .textSelection(.enabled)
                 }
             }
@@ -177,22 +147,15 @@ struct ContentView: View {
             Spacer()
 
             Button("Process") {
-                viewModel.processValidationOnly()
+                viewModel.process()
             }
             .buttonStyle(.borderedProminent)
             .disabled(viewModel.droppedFiles.isEmpty || viewModel.isProcessing)
         }
     }
 
-    private func copyResolvedChannelsToClipboard() {
-        let text = viewModel.resolvedChannelLines.joined(separator: "\n")
-        let pasteboard = NSPasteboard.general
-        pasteboard.clearContents()
-        pasteboard.setString(text, forType: .string)
-    }
-
-    private func copyFeatureTimelineToClipboard() {
-        let text = viewModel.featureTimelineLines.joined(separator: "\n")
+    private func copyHighlightSegmentsToClipboard() {
+        let text = viewModel.highlightSegmentLines.joined(separator: "\n")
         let pasteboard = NSPasteboard.general
         pasteboard.clearContents()
         pasteboard.setString(text, forType: .string)
