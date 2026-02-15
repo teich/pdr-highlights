@@ -5,6 +5,7 @@ struct TelemetrySession: Sendable {
     let fileSizeBytes: UInt64
     let highlightSegmentLines: [String]
     let highlightSegments: [PlannedSegment]
+    let overlaySamplesBySecond: [Int: OverlayTelemetrySample]
 }
 
 struct PlannedSegment: Sendable {
@@ -14,6 +15,13 @@ struct PlannedSegment: Sendable {
     let totalScore: Double
     let averageScore: Double
     let peakScore: Double
+}
+
+struct OverlayTelemetrySample: Sendable {
+    let speedMps: Double
+    let throttle: Double
+    let brake: Double
+    let rpm: Double
 }
 
 enum TelemetryExtractionError: LocalizedError, Sendable {
@@ -110,6 +118,7 @@ struct BasicTelemetryExtractionService: TelemetryExtractionService {
             scores: scores
         )
         let highlightSegmentLines = renderHighlightSegmentPreview(segments: highlightSegments)
+        let overlaySamplesBySecond = buildOverlaySamplesBySecond(buckets: buckets)
 
         return TelemetrySession(
             inputURL: inputURL,
@@ -124,7 +133,8 @@ struct BasicTelemetryExtractionService: TelemetryExtractionService {
                     averageScore: $0.averageScore,
                     peakScore: $0.peakScore
                 )
-            }
+            },
+            overlaySamplesBySecond: overlaySamplesBySecond
         )
     }
 
@@ -243,6 +253,21 @@ struct BasicTelemetryExtractionService: TelemetryExtractionService {
             )
         }
 
+        return output
+    }
+
+    private func buildOverlaySamplesBySecond(buckets: [Int: FeatureBucket]) -> [Int: OverlayTelemetrySample] {
+        var output: [Int: OverlayTelemetrySample] = [:]
+        output.reserveCapacity(buckets.count)
+
+        for (second, bucket) in buckets {
+            output[second] = OverlayTelemetrySample(
+                speedMps: bucket.speedMaxMps,
+                throttle: bucket.throttleMax,
+                brake: bucket.brakeMax,
+                rpm: bucket.rpmMax
+            )
+        }
         return output
     }
 

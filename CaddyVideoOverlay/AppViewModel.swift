@@ -2,6 +2,7 @@ import AVFoundation
 import Combine
 import Foundation
 import AppKit
+import CoreImage
 
 @MainActor
 final class AppViewModel: ObservableObject {
@@ -98,6 +99,7 @@ final class AppViewModel: ObservableObject {
                     try await exportHighlightsVideo(
                         inputURL: input,
                         segments: session.highlightSegments,
+                        overlaySamplesBySecond: session.overlaySamplesBySecond,
                         outputURL: outputURL,
                         onProgress: { [weak self] pct in
                             self?.updateExportProgress(
@@ -188,6 +190,7 @@ final class AppViewModel: ObservableObject {
     private func exportHighlightsVideo(
         inputURL: URL,
         segments: [PlannedSegment],
+        overlaySamplesBySecond: [Int: OverlayTelemetrySample],
         outputURL: URL,
         onProgress: @escaping (Double) -> Void
     ) async throws {
@@ -214,6 +217,7 @@ final class AppViewModel: ObservableObject {
         }
 
         var cursor = CMTime.zero
+        var timelineSegments: [HighlightTimelineSegment] = []
         for segment in segments {
             let start = CMTime(seconds: Double(segment.startSecond), preferredTimescale: 600)
             let endInclusive = CMTime(seconds: Double(segment.endSecond + 1), preferredTimescale: 600)
@@ -222,11 +226,19 @@ final class AppViewModel: ObservableObject {
             let range = CMTimeRange(start: clampedStart, end: clampedEnd)
             if range.duration <= .zero { continue }
 
+            let outputStart = cursor
             try compositionVideo.insertTimeRange(range, of: sourceVideo, at: cursor)
             if let sourceAudio, let compositionAudio {
                 try compositionAudio.insertTimeRange(range, of: sourceAudio, at: cursor)
             }
             cursor = cursor + range.duration
+            timelineSegments.append(
+                HighlightTimelineSegment(
+                    outputStartSeconds: outputStart.seconds,
+                    outputEndSeconds: cursor.seconds,
+                    sourceStartSecond: segment.startSecond
+                )
+            )
         }
 
         if cursor <= .zero {
@@ -242,7 +254,91 @@ final class AppViewModel: ObservableObject {
             ? .mp4
             : (session.supportedFileTypes.first ?? .mp4)
 
+        session.videoComposition = try await buildHighlightOverlayComposition(
+            asset: composition,
+            timelineSegments: timelineSegments,
+            overlaySamplesBySecond: overlaySamplesBySecond
+        )
+
         try await export(session, to: outputURL, as: outputType, onProgress: onProgress)
+    }
+
+    private func buildHighlightOverlayComposition(
+        asset: AVAsset,
+        timelineSegments: [HighlightTimelineSegment],
+        overlaySamplesBySecond: [Int: OverlayTelemetrySample]
+    ) async throws -> AVVideoComposition {
+        try await AVVideoComposition.videoComposition(with: asset, applyingCIFiltersWithHandler: { request in
+            let sourceImage = request.sourceImage
+            let outputSeconds = request.compositionTime.seconds
+
+            guard let sourceSecond = Self.mapSourceSecond(
+                forOutputSeconds: outputSeconds,
+                timelineSegments: timelineSegments
+            ),
+            let sample = overlaySamplesBySecond[sourceSecond]
+            else {
+                request.finish(with: sourceImage, context: nil)
+                return
+            }
+
+            let hudText = String(
+                format: "RPM %.0f   SPD %.1f m/s   THR %.0f%%   BRK %.0f%%",
+                sample.rpm,
+                sample.speedMps,
+                sample.throttle * 100,
+                sample.brake * 100
+            )
+
+            guard let hud = Self.renderOverlayImage(text: hudText, extent: sourceImage.extent) else {
+                request.finish(with: sourceImage, context: nil)
+                return
+            }
+
+            request.finish(with: hud.composited(over: sourceImage), context: nil)
+        })
+    }
+
+    private nonisolated static func mapSourceSecond(
+        forOutputSeconds outputSeconds: Double,
+        timelineSegments: [HighlightTimelineSegment]
+    ) -> Int? {
+        for segment in timelineSegments {
+            if outputSeconds >= segment.outputStartSeconds, outputSeconds < segment.outputEndSeconds {
+                let offset = Int(floor(outputSeconds - segment.outputStartSeconds))
+                return segment.sourceStartSecond + max(0, offset)
+            }
+        }
+        return nil
+    }
+
+    private nonisolated static func renderOverlayImage(text: String, extent: CGRect) -> CIImage? {
+        let paragraph = NSMutableParagraphStyle()
+        paragraph.alignment = .left
+
+        let attributes: [NSAttributedString.Key: Any] = [
+            .font: NSFont.monospacedDigitSystemFont(ofSize: 26, weight: .semibold),
+            .foregroundColor: NSColor.white,
+            .paragraphStyle: paragraph
+        ]
+        let attributed = NSAttributedString(string: text, attributes: attributes)
+
+        guard let filter = CIFilter(name: "CIAttributedTextImageGenerator") else { return nil }
+        filter.setValue(attributed, forKey: "inputText")
+        filter.setValue(1.0, forKey: "inputScaleFactor")
+        guard let textImage = filter.outputImage else { return nil }
+
+        let hudWidth = min(max(420, textImage.extent.width + 28), max(420, extent.width - 40))
+        let hudHeight = max(56, textImage.extent.height + 22)
+        let hudRect = CGRect(x: 20, y: extent.height - hudHeight - 20, width: hudWidth, height: hudHeight)
+
+        let bg = CIImage(color: CIColor(red: 0.0, green: 0.0, blue: 0.0, alpha: 0.62))
+            .cropped(to: hudRect)
+        let positionedText = textImage.transformed(by:
+            CGAffineTransform(translationX: hudRect.minX + 14, y: hudRect.minY + 10)
+        )
+
+        return positionedText.composited(over: bg)
     }
 
     private func export(
@@ -378,4 +474,10 @@ enum ExportError: LocalizedError {
             return message
         }
     }
+}
+
+private struct HighlightTimelineSegment {
+    let outputStartSeconds: Double
+    let outputEndSeconds: Double
+    let sourceStartSecond: Int
 }
