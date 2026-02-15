@@ -99,7 +99,7 @@ final class AppViewModel: ObservableObject {
                     try await exportHighlightsVideo(
                         inputURL: input,
                         segments: session.highlightSegments,
-                        overlaySamplesBySecond: session.overlaySamplesBySecond,
+                        overlaySamplesByDecisecond: session.overlaySamplesByDecisecond,
                         outputURL: outputURL,
                         onProgress: { [weak self] pct in
                             self?.updateExportProgress(
@@ -190,7 +190,7 @@ final class AppViewModel: ObservableObject {
     private func exportHighlightsVideo(
         inputURL: URL,
         segments: [PlannedSegment],
-        overlaySamplesBySecond: [Int: OverlayTelemetrySample],
+        overlaySamplesByDecisecond: [Int: OverlayTelemetrySample],
         outputURL: URL,
         onProgress: @escaping (Double) -> Void
     ) async throws {
@@ -236,7 +236,7 @@ final class AppViewModel: ObservableObject {
                 HighlightTimelineSegment(
                     outputStartSeconds: outputStart.seconds,
                     outputEndSeconds: cursor.seconds,
-                    sourceStartSecond: segment.startSecond
+                    sourceStartSeconds: Double(segment.startSecond)
                 )
             )
         }
@@ -257,7 +257,7 @@ final class AppViewModel: ObservableObject {
         session.videoComposition = try await buildHighlightOverlayComposition(
             asset: composition,
             timelineSegments: timelineSegments,
-            overlaySamplesBySecond: overlaySamplesBySecond
+            overlaySamplesByDecisecond: overlaySamplesByDecisecond
         )
 
         try await export(session, to: outputURL, as: outputType, onProgress: onProgress)
@@ -266,17 +266,20 @@ final class AppViewModel: ObservableObject {
     private func buildHighlightOverlayComposition(
         asset: AVAsset,
         timelineSegments: [HighlightTimelineSegment],
-        overlaySamplesBySecond: [Int: OverlayTelemetrySample]
+        overlaySamplesByDecisecond: [Int: OverlayTelemetrySample]
     ) async throws -> AVVideoComposition {
         try await AVVideoComposition.videoComposition(with: asset, applyingCIFiltersWithHandler: { request in
             let sourceImage = request.sourceImage
             let outputSeconds = request.compositionTime.seconds
 
-            guard let sourceSecond = Self.mapSourceSecond(
+            guard let sourceSeconds = Self.mapSourceSeconds(
                 forOutputSeconds: outputSeconds,
                 timelineSegments: timelineSegments
             ),
-            let sample = overlaySamplesBySecond[sourceSecond]
+            let sample = Self.sampleAtSourceSeconds(
+                sourceSeconds,
+                from: overlaySamplesByDecisecond
+            )
             else {
                 request.finish(with: sourceImage, context: nil)
                 return
@@ -299,16 +302,38 @@ final class AppViewModel: ObservableObject {
         })
     }
 
-    private nonisolated static func mapSourceSecond(
+    private nonisolated static func mapSourceSeconds(
         forOutputSeconds outputSeconds: Double,
         timelineSegments: [HighlightTimelineSegment]
-    ) -> Int? {
+    ) -> Double? {
         for segment in timelineSegments {
             if outputSeconds >= segment.outputStartSeconds, outputSeconds < segment.outputEndSeconds {
-                let offset = Int(floor(outputSeconds - segment.outputStartSeconds))
-                return segment.sourceStartSecond + max(0, offset)
+                let offset = max(0, outputSeconds - segment.outputStartSeconds)
+                return segment.sourceStartSeconds + offset
             }
         }
+        return nil
+    }
+
+    private nonisolated static func sampleAtSourceSeconds(
+        _ sourceSeconds: Double,
+        from samplesByDecisecond: [Int: OverlayTelemetrySample]
+    ) -> OverlayTelemetrySample? {
+        let scaled = max(0, sourceSeconds * 10.0)
+        let lowerTick = Int(floor(scaled))
+        let upperTick = lowerTick + 1
+        let t = scaled - Double(lowerTick)
+
+        if let lower = samplesByDecisecond[lowerTick], let upper = samplesByDecisecond[upperTick] {
+            return OverlayTelemetrySample(
+                speedMps: lower.speedMps + (upper.speedMps - lower.speedMps) * t,
+                throttle: lower.throttle + (upper.throttle - lower.throttle) * t,
+                brake: lower.brake + (upper.brake - lower.brake) * t,
+                rpm: lower.rpm + (upper.rpm - lower.rpm) * t
+            )
+        }
+        if let lower = samplesByDecisecond[lowerTick] { return lower }
+        if let upper = samplesByDecisecond[upperTick] { return upper }
         return nil
     }
 
@@ -479,5 +504,5 @@ enum ExportError: LocalizedError {
 private struct HighlightTimelineSegment {
     let outputStartSeconds: Double
     let outputEndSeconds: Double
-    let sourceStartSecond: Int
+    let sourceStartSeconds: Double
 }

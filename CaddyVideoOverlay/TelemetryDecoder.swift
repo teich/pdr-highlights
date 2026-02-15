@@ -1,0 +1,299 @@
+import Foundation
+
+extension BasicTelemetryExtractionService {
+    func decodeObservations(
+        packetRecords: [PacketRecord],
+        metadata: MetadataSummary,
+        resolved: ResolvedChannels,
+        maxPackets: Int
+    ) -> [Observation] {
+        guard !packetRecords.isEmpty else { return [] }
+
+        var wantedIDs = Set<UInt16>()
+        for (_, channelID) in resolved.channelIDsByKey {
+            wantedIDs.insert(channelID)
+        }
+
+        var observations: [Observation] = []
+        let fastest = max(UInt64(1), metadata.adcr.fastestIntervalTicks)
+
+        for packet in packetRecords.prefix(maxPackets) {
+            if packet.payload.isEmpty { continue }
+
+            var cursor = 0
+            var tick = 0
+
+            while cursor < packet.payload.count {
+                let sampleTimestamp = packet.timestampTicks + UInt64(tick) * fastest
+                var consumedAny = false
+
+                for rateDef in metadata.adcr.rateDefinitions {
+                    guard rateDef.intervalTicks > 0 else { continue }
+                    if sampleTimestamp % rateDef.intervalTicks != 0 { continue }
+
+                    for channelDef in rateDef.channels {
+                        guard let raw = readRawPayloadValue(from: packet.payload, at: &cursor, rawType: channelDef.rawType) else {
+                            return observations
+                        }
+
+                        consumedAny = true
+
+                        guard wantedIDs.contains(channelDef.channelID),
+                              let channel = metadata.channelsByID[channelDef.channelID]
+                        else {
+                            continue
+                        }
+
+                        let calibrated = applyCalibration(channel: channel, raw: raw)
+                        observations.append(
+                            Observation(
+                                timestampTicks: sampleTimestamp,
+                                channelID: channelDef.channelID,
+                                channelTag: channel.tag,
+                                calibratedValue: calibrated
+                            )
+                        )
+                    }
+                }
+
+                if !consumedAny { break }
+                tick += 1
+            }
+        }
+
+        return observations
+    }
+
+    func buildFeatureBuckets(from observations: [Observation]) -> [Int: FeatureBucket] {
+        var buckets: [Int: FeatureBucket] = [:]
+
+        for obs in observations {
+            let second = Int(obs.timestampTicks / 10_000_000)
+            var bucket = buckets[second] ?? FeatureBucket()
+
+            let tag = obs.channelTag
+            let value = obs.calibratedValue
+
+            if tag.hasSuffix("throttle.position") {
+                bucket.throttleMax = max(bucket.throttleMax, clamp(value, min: 0, max: 1))
+            } else if tag.hasSuffix("brake.position") {
+                bucket.brakeMax = max(bucket.brakeMax, clamp(value, min: 0, max: 1))
+            } else if tag.hasSuffix("enginespeed") || tag.hasSuffix(".rpm") {
+                let rpm = value * 60.0 / (2.0 * Double.pi)
+                bucket.rpmMax = max(bucket.rpmMax, rpm)
+            } else if tag.contains("accelerometer.vehicle.x") || tag.contains("lateralacceleration") {
+                let g = abs(value / 9.80665)
+                bucket.latAbsMaxG = max(bucket.latAbsMaxG, g)
+            } else if tag.contains("accelerometer.vehicle.y") || tag.contains("longitudinalacceleration") {
+                let g = abs(value / 9.80665)
+                bucket.lonAbsMaxG = max(bucket.lonAbsMaxG, g)
+            } else if tag.hasSuffix("channel.speed") || tag.hasSuffix("location.speed") || tag.hasSuffix("gps.speed") {
+                let mps = max(0, value)
+                bucket.speedMaxMps = max(bucket.speedMaxMps, mps)
+            }
+
+            bucket.sampleCount += 1
+            buckets[second] = bucket
+        }
+
+        return buckets
+    }
+
+    func buildOverlaySamplesByDecisecond(observations: [Observation]) -> [Int: OverlayTelemetrySample] {
+        guard !observations.isEmpty else { return [:] }
+
+        var partialByDecisecond: [Int: PartialOverlaySample] = [:]
+        partialByDecisecond.reserveCapacity(observations.count / 4)
+
+        for obs in observations {
+            let decisecond = Int(obs.timestampTicks / 1_000_000)
+            var partial = partialByDecisecond[decisecond] ?? PartialOverlaySample()
+            let tag = obs.channelTag
+            let value = obs.calibratedValue
+
+            if tag.hasSuffix("throttle.position") {
+                partial.throttle = clamp(value, min: 0, max: 1)
+            } else if tag.hasSuffix("brake.position") {
+                partial.brake = clamp(value, min: 0, max: 1)
+            } else if tag.hasSuffix("enginespeed") || tag.hasSuffix(".rpm") {
+                partial.rpm = value * 60.0 / (2.0 * Double.pi)
+            } else if tag.hasSuffix("channel.speed") || tag.hasSuffix("location.speed") || tag.hasSuffix("gps.speed") {
+                partial.speedMps = max(0, value)
+            }
+
+            partialByDecisecond[decisecond] = partial
+        }
+
+        guard let minTick = partialByDecisecond.keys.min(),
+              let maxTick = partialByDecisecond.keys.max() else {
+            return [:]
+        }
+
+        var output: [Int: OverlayTelemetrySample] = [:]
+        output.reserveCapacity(maxTick - minTick + 1)
+
+        var current = OverlayTelemetrySample(speedMps: 0, throttle: 0, brake: 0, rpm: 0)
+        for tick in minTick...maxTick {
+            if let partial = partialByDecisecond[tick] {
+                current = current.applying(partial)
+            }
+            output[tick] = current
+        }
+
+        return output
+    }
+
+    func clamp(_ value: Double, min: Double, max: Double) -> Double {
+        Swift.max(min, Swift.min(max, value))
+    }
+
+    func applyCalibration(channel: ChannelInfo, raw: RawValue) -> Double {
+        switch channel.calibration {
+        case let .numeric(gain, offset, minRaw, maxRaw):
+            let clamped = min(max(raw.doubleValue, minRaw), maxRaw)
+            return clamped * gain + offset
+        case let .bitfield(mask):
+            return Double(raw.uintValue & mask)
+        case .none:
+            return raw.doubleValue
+        }
+    }
+
+    func readRawPayloadValue(from data: Data, at cursor: inout Int, rawType: UInt8) -> RawValue? {
+        let size = numericByteSize(for: rawType)
+        guard cursor + size <= data.count else {
+            return nil
+        }
+
+        let offset = cursor
+        cursor += size
+
+        switch rawType {
+        case 1:
+            let v = Int8(bitPattern: data[offset])
+            return RawValue(doubleValue: Double(v), uintValue: UInt64(bitPattern: Int64(v)))
+        case 2:
+            let v = data[offset]
+            return RawValue(doubleValue: Double(v), uintValue: UInt64(v))
+        case 3:
+            let u = data.readUInt16BE(at: offset)
+            let v = Int16(bitPattern: u)
+            return RawValue(doubleValue: Double(v), uintValue: UInt64(bitPattern: Int64(v)))
+        case 4:
+            let v = data.readUInt16BE(at: offset)
+            return RawValue(doubleValue: Double(v), uintValue: UInt64(v))
+        case 5:
+            let u = data.readUInt32BE(at: offset)
+            let v = Int32(bitPattern: u)
+            return RawValue(doubleValue: Double(v), uintValue: UInt64(bitPattern: Int64(v)))
+        case 6:
+            let v = data.readUInt32BE(at: offset)
+            return RawValue(doubleValue: Double(v), uintValue: UInt64(v))
+        case 7:
+            let u = data.readUInt64BE(at: offset)
+            let v = Int64(bitPattern: u)
+            return RawValue(doubleValue: Double(v), uintValue: UInt64(bitPattern: v))
+        case 8:
+            let v = data.readUInt64BE(at: offset)
+            return RawValue(doubleValue: Double(v), uintValue: v)
+        case 9:
+            let bits = data.readUInt32BE(at: offset)
+            return RawValue(doubleValue: Double(Float(bitPattern: bits)), uintValue: UInt64(bits))
+        case 10:
+            let bits = data.readUInt64BE(at: offset)
+            return RawValue(doubleValue: Double(bitPattern: bits), uintValue: bits)
+        default:
+            return nil
+        }
+    }
+}
+
+enum RequiredChannelKey: String, CaseIterable {
+    case speed
+    case throttle
+    case brake
+    case engineSpeed
+    case latAccel
+    case lonAccel
+
+    var aliases: [String] {
+        switch self {
+        case .speed:
+            return ["com.cosworth.channel.speed", "com.cosworth.channel.location.speed", "com.cosworth.channel.gps.speed"]
+        case .throttle:
+            return ["com.cosworth.channel.throttle.position", "com.cosworth.channel.accelpos", "com.cosworth.channel.accelerator"]
+        case .brake:
+            return ["com.cosworth.channel.brake.position", "com.cosworth.channel.brakepos"]
+        case .engineSpeed:
+            return ["com.cosworth.channel.enginespeed", "com.cosworth.channel.rpm"]
+        case .latAccel:
+            return ["com.cosworth.channel.accelerometer.vehicle.x", "com.cosworth.channel.lateralacceleration"]
+        case .lonAccel:
+            return ["com.cosworth.channel.accelerometer.vehicle.y", "com.cosworth.channel.longitudinalacceleration"]
+        }
+    }
+}
+
+struct ChannelResolver {
+    let channelsByID: [UInt16: ChannelInfo]
+
+    func resolveRequiredChannels() -> ResolvedChannels {
+        var byKey: [RequiredChannelKey: UInt16] = [:]
+        var lines: [String] = []
+
+        for key in RequiredChannelKey.allCases {
+            let resolved = channelsByID.values.first { channel in
+                key.aliases.contains(channel.tag)
+            }
+
+            if let resolved {
+                byKey[key] = resolved.channelID
+                lines.append("\(key.rawValue): ch#\(resolved.channelID) \(resolved.tag)")
+            } else {
+                lines.append("\(key.rawValue): missing")
+            }
+        }
+
+        return ResolvedChannels(channelIDsByKey: byKey, summaryLines: lines)
+    }
+}
+
+struct ResolvedChannels {
+    let channelIDsByKey: [RequiredChannelKey: UInt16]
+    let summaryLines: [String]
+}
+
+struct Observation {
+    let timestampTicks: UInt64
+    let channelID: UInt16
+    let channelTag: String
+    let calibratedValue: Double
+}
+
+struct FeatureBucket {
+    var speedMaxMps: Double = 0
+    var throttleMax: Double = 0
+    var brakeMax: Double = 0
+    var rpmMax: Double = 0
+    var latAbsMaxG: Double = 0
+    var lonAbsMaxG: Double = 0
+    var sampleCount: Int = 0
+}
+
+private struct PartialOverlaySample {
+    var speedMps: Double?
+    var throttle: Double?
+    var brake: Double?
+    var rpm: Double?
+}
+
+private extension OverlayTelemetrySample {
+    func applying(_ partial: PartialOverlaySample) -> OverlayTelemetrySample {
+        OverlayTelemetrySample(
+            speedMps: partial.speedMps ?? speedMps,
+            throttle: partial.throttle ?? throttle,
+            brake: partial.brake ?? brake,
+            rpm: partial.rpm ?? rpm
+        )
+    }
+}
