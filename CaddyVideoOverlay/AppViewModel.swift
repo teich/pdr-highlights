@@ -1,7 +1,5 @@
-import AppKit
 import Combine
 import Foundation
-import UniformTypeIdentifiers
 
 @MainActor
 final class AppViewModel: ObservableObject {
@@ -12,10 +10,10 @@ final class AppViewModel: ObservableObject {
     @Published var progress: Double = 0
     @Published var statusMessage = "Drop MP4 files to begin"
     @Published var activeFileName: String?
-    @Published var extractionSteps: [ExtractionStepViewState] = ExtractionStepViewState.defaultSteps()
-    @Published var decodedPreviewLines: [String] = []
+    @Published var resolvedChannelLines: [String] = []
+    @Published var featureTimelineLines: [String] = []
+
     private let telemetryExtractor: TelemetryExtractionService = BasicTelemetryExtractionService()
-    private let renderService: RenderService = PassthroughRenderService()
 
     func addDroppedURLs(_ urls: [URL]) {
         var collected: [URL] = []
@@ -42,11 +40,10 @@ final class AppViewModel: ObservableObject {
         guard !isProcessing else { return }
         droppedFiles.removeAll()
         progress = 0
+        activeFileName = nil
+        resolvedChannelLines = []
+        featureTimelineLines = []
         statusMessage = "Drop MP4 files to begin"
-    }
-
-    func process() {
-        processValidationOnly()
     }
 
     func processValidationOnly() {
@@ -57,161 +54,52 @@ final class AppViewModel: ObservableObject {
         }
 
         Task {
-            await runProcessing(for: droppedFiles, renderOutput: false)
+            await runExtraction(for: droppedFiles)
         }
     }
 
-    func processDebugCopy() {
-        guard !isProcessing else { return }
-        guard !droppedFiles.isEmpty else {
-            statusMessage = "Drop at least one MP4 file first"
-            return
-        }
-
-        if droppedFiles.count == 1 {
-            processSingleFileDebugCopy()
-        } else {
-            processMultipleFilesDebugCopy()
-        }
-    }
-
-    private func processSingleFileDebugCopy() {
-        guard let input = droppedFiles.first else { return }
-
-        let panel = NSSavePanel()
-        panel.title = "Save Output"
-        panel.nameFieldStringValue = selectedMode.defaultOutputName(for: input)
-        panel.allowedContentTypes = [.mpeg4Movie]
-        panel.canCreateDirectories = true
-
-        guard panel.runModal() == .OK, let outputURL = panel.url else {
-            statusMessage = "Debug copy cancelled"
-            return
-        }
-
-        Task {
-            await runProcessing(for: [input], singleOutputURL: outputURL, renderOutput: true)
-        }
-    }
-
-    private func processMultipleFilesDebugCopy() {
-        let panel = NSOpenPanel()
-        panel.title = "Choose Output Folder"
-        panel.canChooseFiles = false
-        panel.canChooseDirectories = true
-        panel.allowsMultipleSelection = false
-
-        guard panel.runModal() == .OK, let outputDirectory = panel.url else {
-            statusMessage = "Debug copy cancelled"
-            return
-        }
-
-        Task {
-            await runProcessing(for: droppedFiles, outputDirectory: outputDirectory, renderOutput: true)
-        }
-    }
-
-    private func runProcessing(
-        for inputs: [URL],
-        singleOutputURL: URL? = nil,
-        outputDirectory: URL? = nil,
-        renderOutput: Bool
-    ) async {
+    private func runExtraction(for inputs: [URL]) async {
         isProcessing = true
         progress = 0
-        extractionSteps = ExtractionStepViewState.defaultSteps()
-        decodedPreviewLines = []
         activeFileName = nil
+        resolvedChannelLines = []
+        featureTimelineLines = []
 
         defer {
             isProcessing = false
         }
 
         let total = Double(inputs.count)
-
         var successCount = 0
         var failureCount = 0
 
         for (index, input) in inputs.enumerated() {
             let sequence = index + 1
             activeFileName = input.lastPathComponent
-            extractionSteps = ExtractionStepViewState.defaultSteps()
-            decodedPreviewLines = []
-            statusMessage = "Validating \(input.lastPathComponent) (\(sequence)/\(inputs.count))"
+            resolvedChannelLines = []
+            featureTimelineLines = []
+            statusMessage = "Extracting features from \(input.lastPathComponent) (\(sequence)/\(inputs.count))"
 
-            let session: TelemetrySession
             do {
-                session = try await telemetryExtractor.extract(
-                    from: input,
-                    onStep: { [weak self] update in
-                        Task { @MainActor [weak self] in
-                            self?.applyStepUpdate(update)
-                        }
-                    }
-                )
-            } catch {
-                failureCount += 1
-                statusMessage = "Skipped \(input.lastPathComponent): \(error.localizedDescription)"
-                progress = Double(sequence) / total
-                continue
-            }
+                let session = try await telemetryExtractor.extract(from: input)
+                resolvedChannelLines = session.resolvedChannelLines
+                featureTimelineLines = session.featureTimelineLines
 
-            decodedPreviewLines = [
-                "samples=\(session.telemetrySampleCount) chunks=\(session.telemetryChunkCount)"
-            ] + session.packetPreviewLines
-
-            if renderOutput {
-                statusMessage = "Debug copy \(input.lastPathComponent) (\(sequence)/\(inputs.count))"
-
-                for step in 1...24 {
-                    try? await Task.sleep(for: .milliseconds(70))
-                    let itemProgress = Double(step) / 24.0
-                    progress = (Double(index) + itemProgress) / total
-                }
-
-                let outputURL: URL
-                if let singleOutputURL {
-                    outputURL = singleOutputURL
-                } else if let outputDirectory {
-                    let requestedURL = outputDirectory.appendingPathComponent(
-                        selectedMode.defaultOutputName(for: input)
-                    )
-                    outputURL = resolveUniqueOutputURL(requestedURL)
-                } else {
-                    let requestedURL = input.deletingLastPathComponent().appendingPathComponent(
-                        selectedMode.defaultOutputName(for: input)
-                    )
-                    outputURL = resolveUniqueOutputURL(requestedURL)
-                }
-
-                do {
-                    try await renderService.render(inputURL: input, outputURL: outputURL)
-                    successCount += 1
-                    statusMessage = "Wrote: \(outputURL.lastPathComponent)"
-                } catch {
-                    failureCount += 1
-                    statusMessage = "Failed \(input.lastPathComponent): \(error.localizedDescription)"
-                }
-            } else {
                 successCount += 1
                 progress = Double(sequence) / total
-                statusMessage = "Validated: \(input.lastPathComponent)"
+                statusMessage = "Feature timeline ready: \(input.lastPathComponent)"
+            } catch {
+                failureCount += 1
+                progress = Double(sequence) / total
+                statusMessage = "Skipped \(input.lastPathComponent): \(error.localizedDescription)"
             }
         }
 
         progress = 1
-        if renderOutput {
-            if failureCount == 0 {
-                statusMessage = "Debug copy done: \(successCount) file(s)"
-            } else {
-                statusMessage = "Debug copy done: \(successCount) succeeded, \(failureCount) failed"
-            }
+        if failureCount == 0 {
+            statusMessage = "Done: \(successCount) file(s) extracted"
         } else {
-            if failureCount == 0 {
-                statusMessage = "Validation done: \(successCount) file(s)"
-            } else {
-                statusMessage = "Validation done: \(successCount) passed, \(failureCount) failed"
-            }
+            statusMessage = "Done: \(successCount) succeeded, \(failureCount) failed"
         }
     }
 
@@ -242,52 +130,5 @@ final class AppViewModel: ObservableObject {
             }
         }
         return output
-    }
-
-    private func applyStepUpdate(_ update: TelemetryStepUpdate) {
-        guard let index = extractionSteps.firstIndex(where: { $0.step == update.step }) else { return }
-        extractionSteps[index].state = update.state
-        extractionSteps[index].detail = update.detail
-    }
-
-    private func resolveUniqueOutputURL(_ baseURL: URL) -> URL {
-        let fileManager = FileManager.default
-        guard fileManager.fileExists(atPath: baseURL.path) else {
-            return baseURL
-        }
-
-        let folder = baseURL.deletingLastPathComponent()
-        let ext = baseURL.pathExtension
-        let stem = baseURL.deletingPathExtension().lastPathComponent
-
-        var index = 2
-        while true {
-            let candidateName: String
-            if ext.isEmpty {
-                candidateName = "\(stem)-\(index)"
-            } else {
-                candidateName = "\(stem)-\(index).\(ext)"
-            }
-
-            let candidate = folder.appendingPathComponent(candidateName)
-            if !fileManager.fileExists(atPath: candidate.path) {
-                return candidate
-            }
-            index += 1
-        }
-    }
-}
-
-struct ExtractionStepViewState: Identifiable {
-    let step: TelemetryExtractionStep
-    var state: ProcessingStepState
-    var detail: String
-
-    var id: String { step.id }
-
-    static func defaultSteps() -> [ExtractionStepViewState] {
-        TelemetryExtractionStep.allCases.map {
-            ExtractionStepViewState(step: $0, state: .pending, detail: "")
-        }
     }
 }

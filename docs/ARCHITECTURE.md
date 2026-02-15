@@ -176,6 +176,20 @@ Error handling rules:
 4. Encoding: hardware-accelerated HEVC via VideoToolbox-backed AVFoundation export path.
 5. Performance helpers: Accelerate where useful for feature aggregation.
 
+## Current Snapshot (2026-02-15)
+Implemented now:
+1. Native MP4 telemetry extraction core (direct file parsing).
+2. `adco` metadata parsing (`adud`, `adcr`, `adcp`) with calibration metadata capture.
+3. Packet header extraction and payload sampling from mapped sample/chunk offsets.
+4. Required-channel alias resolver for the six planning-critical channels.
+5. Per-second feature bucket generation (`speed`, `throttle`, `brake`, `rpm`, `lat/lon g`).
+6. Single-window SwiftUI UX with copyable extraction/planning previews.
+
+Not implemented yet:
+1. Full media rendering path (AVFoundation composition/export).
+2. Full-mode trim segmentation from feature buckets.
+3. Highlights segment planner and budgeted clip selection.
+
 ## Non-Goals for Architecture MVP
 1. Cross-platform abstractions for iOS/iPadOS.
 2. Plugin systems for custom overlays.

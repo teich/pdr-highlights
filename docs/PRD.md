@@ -67,23 +67,22 @@ Provide fast, deterministic, local-first generation of telemetry-overlay driving
 - One output per input file in MVP for both modes.
 
 ## UX Scope (MVP)
-- Import UI for file/folder selection.
+- Single-window workflow.
+- Drag-and-drop file/folder intake for `.mp4`.
 - Mode selector (`Full`, `Highlights`).
-- Preset-only controls for overlay/highlight behavior.
-- Output folder selector.
-- Batch queue list with:
-  - per-file states (`queued`, `running`, `success`, `failed`, `cancelled`)
-  - progress indicators
-  - clear error reasons
-  - open output action on success
+- `Process` action for extraction/planning flow.
+- Copyable in-app diagnostics panels for:
+  - resolved required channels
+  - feature timeline preview
+- Progress/status feedback and clear failure messages.
 
 ## In Scope (MVP)
 - Telemetry extraction from supported AliveDrive-in-MP4 inputs.
+- Required-channel alias resolution and feature timeline generation.
 - Full mode rendering pipeline with auto trim toggle.
 - Highlights mode deterministic segment selection and rendering.
 - Telemetry-to-media time mapping abstraction.
 - Overlay rendering with preset telemetry fields.
-- Per-file queue orchestration and error handling.
 
 ## Out of Scope (MVP)
 - iPhone/iPad apps.
@@ -118,3 +117,15 @@ Provide fast, deterministic, local-first generation of telemetry-overlay driving
 - Architecture details: [ARCHITECTURE.md](./ARCHITECTURE.md)
 - Chunked execution roadmap: [IMPLEMENTATION_PLAN.md](./IMPLEMENTATION_PLAN.md)
 - Validation and acceptance testing: [TEST_PLAN.md](./TEST_PLAN.md)
+
+## Checkpoint (2026-02-15)
+- Telemetry extraction path is implemented directly from MP4 box/sample parsing (no FFmpeg subprocess).
+- Implemented and verified on real input:
+  - `moov/trak/mdia/hdlr == adrv`
+  - `stsd` contains `adco`
+  - `adud`, `adcr`, `adcp` parsing
+  - sample/chunk mapping via `stsz/stsc/stco|co64`
+  - packet header decoding (`timestamp`, `flags`, `payload_len`)
+- Required channel aliases resolve successfully for:
+  - speed, throttle, brake, engineSpeed, latAccel, lonAccel
+- Per-second feature timeline preview is live and copyable in UI.

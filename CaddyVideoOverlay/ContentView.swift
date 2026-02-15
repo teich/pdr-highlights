@@ -10,21 +10,15 @@ struct ContentView: View {
                 Text("CaddyVideoOverlay")
                     .font(.largeTitle.weight(.semibold))
 
-                Text("Drop one or more MP4 files, choose mode, then process.")
+                Text("Drop one or more MP4 files, choose mode, then extract telemetry features.")
                     .foregroundStyle(.secondary)
 
                 dropZone
-
                 modeRow
-
                 filesList
-
                 progressSection
-
-                stepChecklist
-
-                decodedPreview
-
+                resolvedChannelsPanel
+                featureTimelinePanel
                 actionRow
             }
             .frame(maxWidth: .infinity, alignment: .leading)
@@ -102,6 +96,12 @@ struct ContentView: View {
 
     private var progressSection: some View {
         VStack(alignment: .leading, spacing: 6) {
+            if let activeFileName = viewModel.activeFileName {
+                Text("Current: \(activeFileName)")
+                    .font(.subheadline)
+                    .foregroundStyle(.secondary)
+            }
+
             ProgressView(value: viewModel.progress)
             Text(viewModel.statusMessage)
                 .font(.caption)
@@ -109,39 +109,10 @@ struct ContentView: View {
         }
     }
 
-    private var stepChecklist: some View {
-        GroupBox("Processing Steps") {
-            VStack(alignment: .leading, spacing: 8) {
-                Text(viewModel.activeFileName.map { "Current: \($0)" } ?? "Current: none")
-                    .font(.subheadline)
-                    .foregroundStyle(.secondary)
-
-                ForEach(viewModel.extractionSteps) { item in
-                    HStack(alignment: .top, spacing: 10) {
-                        stepIcon(for: item.state)
-                            .frame(width: 16)
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text(item.step.title)
-                                .font(.subheadline.weight(.medium))
-                            if !item.detail.isEmpty {
-                                Text(item.detail)
-                                    .font(.caption)
-                                    .foregroundStyle(.secondary)
-                                    .lineLimit(1)
-                                    .truncationMode(.tail)
-                            }
-                        }
-                        Spacer()
-                    }
-                }
-            }
-        }
-    }
-
-    private var decodedPreview: some View {
-        GroupBox("Decoded Payload Preview") {
-            if viewModel.decodedPreviewLines.isEmpty {
-                Text("No preview yet")
+    private var resolvedChannelsPanel: some View {
+        GroupBox("Resolved Required Channels") {
+            if viewModel.resolvedChannelLines.isEmpty {
+                Text("No channel resolution yet")
                     .foregroundStyle(.secondary)
                     .frame(maxWidth: .infinity, alignment: .leading)
             } else {
@@ -149,23 +120,47 @@ struct ContentView: View {
                     HStack {
                         Spacer()
                         Button("Copy") {
-                            copyDecodedPreviewToClipboard()
+                            copyResolvedChannelsToClipboard()
                         }
                         .buttonStyle(.bordered)
                         .controlSize(.small)
                     }
 
                     ScrollView {
-                        VStack(alignment: .leading, spacing: 4) {
-                            ForEach(Array(viewModel.decodedPreviewLines.enumerated()), id: \.offset) { _, line in
-                                Text(line)
-                                    .font(.system(.caption, design: .monospaced))
-                                    .frame(maxWidth: .infinity, alignment: .leading)
-                            }
-                        }
-                        .frame(maxWidth: .infinity, alignment: .leading)
+                        Text(viewModel.resolvedChannelLines.joined(separator: "\n"))
+                            .font(.system(.caption, design: .monospaced))
+                            .frame(maxWidth: .infinity, alignment: .leading)
                     }
-                    .frame(minHeight: 90, maxHeight: 180)
+                    .frame(minHeight: 80, maxHeight: 150)
+                    .textSelection(.enabled)
+                }
+            }
+        }
+    }
+
+    private var featureTimelinePanel: some View {
+        GroupBox("Feature Timeline Preview") {
+            if viewModel.featureTimelineLines.isEmpty {
+                Text("No feature timeline yet")
+                    .foregroundStyle(.secondary)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+            } else {
+                VStack(alignment: .leading, spacing: 8) {
+                    HStack {
+                        Spacer()
+                        Button("Copy") {
+                            copyFeatureTimelineToClipboard()
+                        }
+                        .buttonStyle(.bordered)
+                        .controlSize(.small)
+                    }
+
+                    ScrollView {
+                        Text(viewModel.featureTimelineLines.joined(separator: "\n"))
+                            .font(.system(.caption, design: .monospaced))
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                    }
+                    .frame(minHeight: 120, maxHeight: 260)
                     .textSelection(.enabled)
                 }
             }
@@ -186,35 +181,18 @@ struct ContentView: View {
             }
             .buttonStyle(.borderedProminent)
             .disabled(viewModel.droppedFiles.isEmpty || viewModel.isProcessing)
-
-            Button("Debug Copy") {
-                viewModel.processDebugCopy()
-            }
-            .buttonStyle(.bordered)
-            .disabled(viewModel.droppedFiles.isEmpty || viewModel.isProcessing)
         }
     }
 
-    @ViewBuilder
-    private func stepIcon(for state: ProcessingStepState) -> some View {
-        switch state {
-        case .pending:
-            Image(systemName: "circle")
-                .foregroundStyle(.secondary)
-        case .running:
-            ProgressView()
-                .controlSize(.small)
-        case .passed:
-            Image(systemName: "checkmark.circle.fill")
-                .foregroundStyle(.green)
-        case .failed:
-            Image(systemName: "xmark.circle.fill")
-                .foregroundStyle(.red)
-        }
+    private func copyResolvedChannelsToClipboard() {
+        let text = viewModel.resolvedChannelLines.joined(separator: "\n")
+        let pasteboard = NSPasteboard.general
+        pasteboard.clearContents()
+        pasteboard.setString(text, forType: .string)
     }
 
-    private func copyDecodedPreviewToClipboard() {
-        let text = viewModel.decodedPreviewLines.joined(separator: "\n")
+    private func copyFeatureTimelineToClipboard() {
+        let text = viewModel.featureTimelineLines.joined(separator: "\n")
         let pasteboard = NSPasteboard.general
         pasteboard.clearContents()
         pasteboard.setString(text, forType: .string)
