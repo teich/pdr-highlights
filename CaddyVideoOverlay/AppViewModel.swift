@@ -169,7 +169,7 @@ final class AppViewModel: ObservableObject {
     private func exportFullVideo(
         inputURL: URL,
         outputURL: URL,
-        onProgress: @escaping @MainActor (Double) -> Void
+        onProgress: @escaping (Double) -> Void
     ) async throws {
         let asset = AVURLAsset(url: inputURL)
         let preset = AVAssetExportPresetHighestQuality
@@ -177,38 +177,34 @@ final class AppViewModel: ObservableObject {
             throw ExportError.exportSessionUnavailable
         }
 
-        session.outputURL = outputURL
         session.shouldOptimizeForNetworkUse = false
-        if session.supportedFileTypes.contains(.mp4) {
-            session.outputFileType = .mp4
-        } else if let first = session.supportedFileTypes.first {
-            session.outputFileType = first
-        } else {
-            throw ExportError.unsupportedOutputType
-        }
+        let outputType: AVFileType = session.supportedFileTypes.contains(.mp4)
+            ? .mp4
+            : (session.supportedFileTypes.first ?? .mp4)
 
-        try await export(session, onProgress: onProgress)
+        try await export(session, to: outputURL, as: outputType, onProgress: onProgress)
     }
 
     private func exportHighlightsVideo(
         inputURL: URL,
         segments: [PlannedSegment],
         outputURL: URL,
-        onProgress: @escaping @MainActor (Double) -> Void
+        onProgress: @escaping (Double) -> Void
     ) async throws {
         let asset = AVURLAsset(url: inputURL)
-        let duration = asset.duration
+        let duration = try await asset.load(.duration)
 
-        guard let sourceVideo = asset.tracks(withMediaType: .video).first else {
+        let sourceVideoTracks = try await asset.loadTracks(withMediaType: .video)
+        guard let sourceVideo = sourceVideoTracks.first else {
             throw ExportError.missingVideoTrack
         }
-        let sourceAudio = asset.tracks(withMediaType: .audio).first
+        let sourceAudio = try await asset.loadTracks(withMediaType: .audio).first
 
         let composition = AVMutableComposition()
         guard let compositionVideo = composition.addMutableTrack(withMediaType: .video, preferredTrackID: kCMPersistentTrackID_Invalid) else {
             throw ExportError.compositionTrackFailed
         }
-        compositionVideo.preferredTransform = sourceVideo.preferredTransform
+        compositionVideo.preferredTransform = try await sourceVideo.load(.preferredTransform)
 
         let compositionAudio: AVMutableCompositionTrack?
         if sourceAudio != nil {
@@ -237,56 +233,47 @@ final class AppViewModel: ObservableObject {
             throw ExportError.noHighlightsSelected
         }
 
-        let presets = AVAssetExportSession.exportPresets(compatibleWith: composition)
-        let preset = presets.contains(AVAssetExportPresetHEVCHighestQuality)
-            ? AVAssetExportPresetHEVCHighestQuality
-            : AVAssetExportPresetHighestQuality
-
-        guard let session = AVAssetExportSession(asset: composition, presetName: preset) else {
+        guard let session = AVAssetExportSession(asset: composition, presetName: AVAssetExportPresetHighestQuality) else {
             throw ExportError.exportSessionUnavailable
         }
 
-        session.outputURL = outputURL
         session.shouldOptimizeForNetworkUse = false
-        if session.supportedFileTypes.contains(.mp4) {
-            session.outputFileType = .mp4
-        } else if let first = session.supportedFileTypes.first {
-            session.outputFileType = first
-        } else {
-            throw ExportError.unsupportedOutputType
-        }
+        let outputType: AVFileType = session.supportedFileTypes.contains(.mp4)
+            ? .mp4
+            : (session.supportedFileTypes.first ?? .mp4)
 
-        try await export(session, onProgress: onProgress)
+        try await export(session, to: outputURL, as: outputType, onProgress: onProgress)
     }
 
     private func export(
         _ session: AVAssetExportSession,
-        onProgress: @escaping @MainActor (Double) -> Void
+        to outputURL: URL,
+        as outputType: AVFileType,
+        onProgress: @escaping (Double) -> Void
     ) async throws {
-        await onProgress(0)
-        let timer = Timer.scheduledTimer(withTimeInterval: 0.2, repeats: true) { _ in
-            Task { @MainActor in
-                onProgress(Double(session.progress))
+        if FileManager.default.fileExists(atPath: outputURL.path) {
+            try FileManager.default.removeItem(at: outputURL)
+        }
+
+        onProgress(0)
+
+        let monitor = Task {
+            for await state in session.states(updateInterval: 0.2) {
+                if case let .exporting(progress) = state {
+                    await MainActor.run {
+                        onProgress(Double(progress.fractionCompleted))
+                    }
+                }
             }
         }
 
-        try await withCheckedThrowingContinuation { continuation in
-            session.exportAsynchronously {
-                timer.invalidate()
-                switch session.status {
-                case .completed:
-                    Task { @MainActor in
-                        onProgress(1)
-                    }
-                    continuation.resume(returning: ())
-                case .failed:
-                    continuation.resume(throwing: session.error ?? ExportError.exportFailed("Unknown export failure"))
-                case .cancelled:
-                    continuation.resume(throwing: ExportError.exportFailed("Export canceled"))
-                default:
-                    continuation.resume(throwing: ExportError.exportFailed("Export ended in status: \(session.status.rawValue)"))
-                }
-            }
+        do {
+            try await session.export(to: outputURL, as: outputType)
+            onProgress(1)
+            monitor.cancel()
+        } catch {
+            monitor.cancel()
+            throw error
         }
     }
 
