@@ -286,14 +286,14 @@ final class AppViewModel: ObservableObject {
             }
 
             let hudText = String(
-                format: "RPM %.0f   SPD %.1f m/s   THR %.0f%%   BRK %.0f%%",
+                format: "RPM %.0f   SPD %.1f m/s   LAT %+0.2fg   LON %+0.2fg",
                 sample.rpm,
                 sample.speedMps,
-                sample.throttle * 100,
-                sample.brake * 100
+                sample.latG,
+                sample.lonG
             )
 
-            guard let hud = Self.renderOverlayImage(text: hudText, extent: sourceImage.extent) else {
+            guard let hud = Self.renderOverlayImage(text: hudText, sample: sample, extent: sourceImage.extent) else {
                 request.finish(with: sourceImage, context: nil)
                 return
             }
@@ -329,7 +329,9 @@ final class AppViewModel: ObservableObject {
                 speedMps: lower.speedMps + (upper.speedMps - lower.speedMps) * t,
                 throttle: lower.throttle + (upper.throttle - lower.throttle) * t,
                 brake: lower.brake + (upper.brake - lower.brake) * t,
-                rpm: lower.rpm + (upper.rpm - lower.rpm) * t
+                rpm: lower.rpm + (upper.rpm - lower.rpm) * t,
+                latG: lower.latG + (upper.latG - lower.latG) * t,
+                lonG: lower.lonG + (upper.lonG - lower.lonG) * t
             )
         }
         if let lower = samplesByDecisecond[lowerTick] { return lower }
@@ -337,12 +339,16 @@ final class AppViewModel: ObservableObject {
         return nil
     }
 
-    private nonisolated static func renderOverlayImage(text: String, extent: CGRect) -> CIImage? {
+    private nonisolated static func renderOverlayImage(
+        text: String,
+        sample: OverlayTelemetrySample,
+        extent: CGRect
+    ) -> CIImage? {
         let paragraph = NSMutableParagraphStyle()
         paragraph.alignment = .left
 
         let attributes: [NSAttributedString.Key: Any] = [
-            .font: NSFont.monospacedDigitSystemFont(ofSize: 26, weight: .semibold),
+            .font: NSFont.monospacedDigitSystemFont(ofSize: 24, weight: .semibold),
             .foregroundColor: NSColor.white,
             .paragraphStyle: paragraph
         ]
@@ -353,17 +359,66 @@ final class AppViewModel: ObservableObject {
         filter.setValue(1.0, forKey: "inputScaleFactor")
         guard let textImage = filter.outputImage else { return nil }
 
-        let hudWidth = min(max(420, textImage.extent.width + 28), max(420, extent.width - 40))
-        let hudHeight = max(56, textImage.extent.height + 22)
+        let hudWidth = min(max(650, textImage.extent.width + 28), max(650, extent.width - 40))
+        let hudHeight = max(120, textImage.extent.height + 72)
         let hudRect = CGRect(x: 20, y: extent.height - hudHeight - 20, width: hudWidth, height: hudHeight)
 
         let bg = CIImage(color: CIColor(red: 0.0, green: 0.0, blue: 0.0, alpha: 0.62))
             .cropped(to: hudRect)
         let positionedText = textImage.transformed(by:
-            CGAffineTransform(translationX: hudRect.minX + 14, y: hudRect.minY + 10)
+            CGAffineTransform(translationX: hudRect.minX + 14, y: hudRect.minY + 66)
         )
 
-        return positionedText.composited(over: bg)
+        let gaugeLabel = NSAttributedString(
+            string: String(
+                format: "THR %3.0f%%      BRK %3.0f%%",
+                sample.throttle * 100,
+                sample.brake * 100
+            ),
+            attributes: [
+                .font: NSFont.monospacedDigitSystemFont(ofSize: 18, weight: .medium),
+                .foregroundColor: NSColor.white.withAlphaComponent(0.95),
+                .paragraphStyle: paragraph
+            ]
+        )
+
+        guard let labelFilter = CIFilter(name: "CIAttributedTextImageGenerator") else {
+            return positionedText.composited(over: bg)
+        }
+        labelFilter.setValue(gaugeLabel, forKey: "inputText")
+        labelFilter.setValue(1.0, forKey: "inputScaleFactor")
+        let gaugeLabelImage = labelFilter.outputImage?.transformed(
+            by: CGAffineTransform(translationX: hudRect.minX + 14, y: hudRect.minY + 14)
+        )
+
+        let barWidth = (hudRect.width - 250) / 2.0
+        let barHeight = 14.0
+        let thrX = hudRect.minX + 200
+        let brkX = thrX + barWidth + 24
+        let barY = hudRect.minY + 18
+
+        let barBgColor = CIColor(red: 1, green: 1, blue: 1, alpha: 0.18)
+        let thrColor = CIColor(red: 0.16, green: 0.78, blue: 0.35, alpha: 0.95)
+        let brkColor = CIColor(red: 0.93, green: 0.20, blue: 0.15, alpha: 0.95)
+
+        let thrBg = CIImage(color: barBgColor).cropped(to: CGRect(x: thrX, y: barY, width: barWidth, height: barHeight))
+        let brkBg = CIImage(color: barBgColor).cropped(to: CGRect(x: brkX, y: barY, width: barWidth, height: barHeight))
+        let thrFill = CIImage(color: thrColor).cropped(
+            to: CGRect(x: thrX, y: barY, width: max(1, barWidth * min(1, max(0, sample.throttle))), height: barHeight)
+        )
+        let brkFill = CIImage(color: brkColor).cropped(
+            to: CGRect(x: brkX, y: barY, width: max(1, barWidth * min(1, max(0, sample.brake))), height: barHeight)
+        )
+
+        var hud = positionedText.composited(over: bg)
+        if let gaugeLabelImage {
+            hud = gaugeLabelImage.composited(over: hud)
+        }
+        hud = thrBg.composited(over: hud)
+        hud = brkBg.composited(over: hud)
+        hud = thrFill.composited(over: hud)
+        hud = brkFill.composited(over: hud)
+        return hud
     }
 
     private func export(

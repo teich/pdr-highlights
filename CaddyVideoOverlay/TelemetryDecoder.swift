@@ -119,6 +119,10 @@ extension BasicTelemetryExtractionService {
                 partial.rpm = value * 60.0 / (2.0 * Double.pi)
             } else if tag.hasSuffix("channel.speed") || tag.hasSuffix("location.speed") || tag.hasSuffix("gps.speed") {
                 partial.speedMps = max(0, value)
+            } else if tag.contains("accelerometer.vehicle.x") || tag.contains("lateralacceleration") {
+                partial.latG = value / 9.80665
+            } else if tag.contains("accelerometer.vehicle.y") || tag.contains("longitudinalacceleration") {
+                partial.lonG = value / 9.80665
             }
 
             partialByDecisecond[decisecond] = partial
@@ -132,7 +136,7 @@ extension BasicTelemetryExtractionService {
         var output: [Int: OverlayTelemetrySample] = [:]
         output.reserveCapacity(maxTick - minTick + 1)
 
-        var current = OverlayTelemetrySample(speedMps: 0, throttle: 0, brake: 0, rpm: 0)
+        var current = OverlayTelemetrySample(speedMps: 0, throttle: 0, brake: 0, rpm: 0, latG: 0, lonG: 0)
         for tick in minTick...maxTick {
             if let partial = partialByDecisecond[tick] {
                 current = current.applying(partial)
@@ -285,6 +289,8 @@ private struct PartialOverlaySample {
     var throttle: Double?
     var brake: Double?
     var rpm: Double?
+    var latG: Double?
+    var lonG: Double?
 }
 
 private extension OverlayTelemetrySample {
@@ -293,7 +299,9 @@ private extension OverlayTelemetrySample {
             speedMps: partial.speedMps ?? speedMps,
             throttle: partial.throttle ?? throttle,
             brake: partial.brake ?? brake,
-            rpm: partial.rpm ?? rpm
+            rpm: partial.rpm ?? rpm,
+            latG: partial.latG ?? latG,
+            lonG: partial.lonG ?? lonG
         )
     }
 }

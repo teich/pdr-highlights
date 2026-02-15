@@ -1,6 +1,6 @@
 # CaddyVideoOverlay Architecture Specification
 
-Version: 0.1  
+Version: 0.2  
 Status: Locked for MVP implementation  
 Last Updated: 2026-02-15
 
@@ -182,13 +182,21 @@ Implemented now:
 2. `adco` metadata parsing (`adud`, `adcr`, `adcp`) with calibration metadata capture.
 3. Packet header extraction and payload sampling from mapped sample/chunk offsets.
 4. Required-channel alias resolver for the six planning-critical channels.
-5. Per-second feature bucket generation (`speed`, `throttle`, `brake`, `rpm`, `lat/lon g`).
-6. Single-window SwiftUI UX with copyable extraction/planning previews.
+5. Deterministic highlight scoring and per-file segment selection.
+6. AVFoundation highlights export path with telemetry overlay burn-in.
+7. 10 Hz overlay telemetry timeline with per-frame interpolation.
+8. Single-window SwiftUI UX with live per-file export progress.
+9. Telemetry extraction internals refactored into modular files:
+   - `MP4BoxParser.swift`
+   - `AliveDriveMetadataParser.swift`
+   - `TelemetryDecoder.swift`
+   - `HighlightPlanner.swift`
+   - `TelemetryExtraction.swift` (orchestration)
 
 Not implemented yet:
-1. Full media rendering path (AVFoundation composition/export).
-2. Full-mode trim segmentation from feature buckets.
-3. Highlights segment planner and budgeted clip selection.
+1. Full-mode non-driving trim segmentation and toggle behavior.
+2. Full-mode telemetry overlay path.
+3. Final hardening/performance validation pass for release readiness.
 
 ## Non-Goals for Architecture MVP
 1. Cross-platform abstractions for iOS/iPadOS.

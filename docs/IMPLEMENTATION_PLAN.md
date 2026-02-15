@@ -1,6 +1,6 @@
 # CaddyVideoOverlay Implementation Plan
 
-Version: 0.2  
+Version: 0.3  
 Status: Active execution (checkpointed)  
 Last Updated: 2026-02-15
 
@@ -30,26 +30,32 @@ Validation source:
 2. Chunk 1 (re-scoped UX):
    - Single-window drag/drop UI.
    - Mode selector and process action.
-   - In-app copyable diagnostic panels.
+   - In-app progress/status and highlights segment preview.
 3. Chunk 2 (core extraction milestone):
    - MP4 structure traversal to telemetry track.
    - `adco` metadata parsing (`adud`, `adcr`, `adcp`).
    - Sample/chunk mapping from `stsz/stsc/stco|co64`.
    - Packet header and payload preview decoding.
    - Required-channel alias resolution.
-   - Per-second feature timeline preview.
+   - Feature buckets and deterministic planning inputs.
+4. Chunk 4 (highlights planner):
+   - Deterministic rules-based highlight scoring/selection.
+   - Segment budgeting and stable ordering.
+5. Chunk 5 (partial render integration):
+   - Real highlights export path (stitched segments).
+   - 10 Hz telemetry overlay burn-in on highlights output.
+   - Live per-file export progress.
+6. Telemetry refactor:
+   - Extraction code split into parser/decoder/planner modules.
 
 ### Verified On Real Input
-1. Required channels resolved:
-   - speed, throttle, brake, engineSpeed, latAccel, lonAccel.
-2. Feature timeline generated with plausible values:
-   - nonzero rpm, brake/throttle activity, and g-bucket values.
+1. Highlights export produced valid output video.
+2. Overlay visible and updating on highlights output.
+3. Segment planning and exported content align with previewed highlight ranges.
 
 ### Deferred/Removed
-1. Queue-oriented shell and debug copy path removed to keep MVP focused on extraction/planning iteration.
-2. Legacy debug panels replaced by two stable panels:
-   - Resolved required channels
-   - Feature timeline preview
+1. Debug extraction panels removed from UI to keep MVP workflow focused.
+2. Full-mode trim and full-mode overlay deferred until after highlights path stabilization.
 
 ## Chunked Delivery Plan (0 through 6)
 ### Chunk 0: Documentation Baseline
@@ -85,7 +91,7 @@ Exit Criteria:
 3. Extraction outputs are stable and usable by downstream planners.
 4. Required channels resolve through canonical + legacy aliases.
 
-### Chunk 3: Full Mode Planning and Trims (In Progress)
+### Chunk 3: Full Mode Planning and Trims (Pending)
 Scope:
 1. Implement drive activity detection and non-driving trim window generation from feature buckets.
 2. Add trim-window preview and thresholds for tuning.
@@ -96,7 +102,7 @@ Exit Criteria:
 2. Auto trim on/off behavior is correct and testable at planning layer.
 3. Planning output is stable and ready for render integration.
 
-### Chunk 4: Highlights Planner
+### Chunk 4: Highlights Planner (Completed)
 Scope:
 1. Implement deterministic highlights selection service.
 2. Build segment planning with budget enforcement and stable tie-breaks.
@@ -107,7 +113,7 @@ Exit Criteria:
 2. Repeated runs on same input/settings yield deterministic segment boundaries.
 3. Outputs respect target duration budget and sequencing rules.
 
-### Chunk 5: Render Integration
+### Chunk 5: Render Integration (In Progress)
 Scope:
 1. Integrate AVFoundation rendering for full + highlights planned segments.
 2. Add telemetry overlay composition.
@@ -117,6 +123,10 @@ Exit Criteria:
 1. Rendered outputs are produced for full and highlights modes.
 2. Overlay values align with extracted telemetry timeline.
 3. Outputs play back with expected audio/video continuity.
+
+Current status:
+1. Highlights rendering and overlay are complete.
+2. Full mode currently exports full-length output without trim/overlay.
 
 ### Chunk 6: Hardening and Release Prep
 Scope:
@@ -159,6 +169,8 @@ Exit Criteria:
 ### Chunk 5 Risks
 1. Risk: overlay/timing drift after planner-to-render integration.
 2. Mitigation: add timeline spot-check tests before enabling export by default.
+3. Risk: render API changes in newest macOS SDKs.
+4. Mitigation: use modern async AVFoundation APIs and keep compatibility checks in one module.
 
 ### Chunk 6 Risks
 1. Risk: quality gate reveals late regressions.

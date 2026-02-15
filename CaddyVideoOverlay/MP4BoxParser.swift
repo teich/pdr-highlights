@@ -16,7 +16,7 @@ extension BasicTelemetryExtractionService {
     }
 
     func stsdEntryBoxes(inTelemetryTrak trak: MP4BoxHeader, data: Data) throws -> [MP4BoxHeader] {
-        let (_, _, _, stsd) = try telemetrySampleTables(inTelemetryTrak: trak, data: data)
+        let (_, _, _, stsd, _) = try telemetrySampleTables(inTelemetryTrak: trak, data: data)
         guard stsd.payloadRange.count >= 8 else {
             throw TelemetryExtractionError.decodeFailed("Invalid stsd payload size")
         }
@@ -37,22 +37,23 @@ extension BasicTelemetryExtractionService {
     func telemetrySampleTables(
         inTelemetryTrak trak: MP4BoxHeader,
         data: Data
-    ) throws -> (stbl: MP4BoxHeader, stsz: MP4BoxHeader, stsc: MP4BoxHeader, stsd: MP4BoxHeader) {
+    ) throws -> (stbl: MP4BoxHeader, stsz: MP4BoxHeader, stsc: MP4BoxHeader, stsd: MP4BoxHeader, stts: MP4BoxHeader) {
         guard let mdia = try firstChild(named: "mdia", in: trak, data: data),
               let minf = try firstChild(named: "minf", in: mdia, data: data),
               let stbl = try firstChild(named: "stbl", in: minf, data: data),
               let stsd = try firstChild(named: "stsd", in: stbl, data: data),
               let stsz = try firstChild(named: "stsz", in: stbl, data: data),
-              let stsc = try firstChild(named: "stsc", in: stbl, data: data)
+              let stsc = try firstChild(named: "stsc", in: stbl, data: data),
+              let stts = try firstChild(named: "stts", in: stbl, data: data)
         else {
-            throw TelemetryExtractionError.decodeFailed("Missing required stbl child box (stsd/stsz/stsc)")
+            throw TelemetryExtractionError.decodeFailed("Missing required stbl child box (stsd/stsz/stsc/stts)")
         }
 
-        return (stbl, stsz, stsc, stsd)
+        return (stbl, stsz, stsc, stsd, stts)
     }
 
     func extractPacketPreview(inTelemetryTrak trak: MP4BoxHeader, data: Data) throws -> PacketPreviewResult {
-        let (stbl, stsz, stsc, _) = try telemetrySampleTables(inTelemetryTrak: trak, data: data)
+        let (stbl, stsz, stsc, _, stts) = try telemetrySampleTables(inTelemetryTrak: trak, data: data)
         let chunkBox = try firstChild(named: "stco", in: stbl, data: data)
             ?? firstChild(named: "co64", in: stbl, data: data)
 
@@ -64,24 +65,33 @@ extension BasicTelemetryExtractionService {
         let chunkOffsets = try parseChunkOffsets(chunkBox, data: data)
         let stscEntries = try parseStscEntries(stsc, data: data)
         let sampleLocations = try mapSamplesToOffsets(sampleSizes: sampleSizes, chunkOffsets: chunkOffsets, stscEntries: stscEntries)
+        let timescale = try parseTelemetryTimescale(inTelemetryTrak: trak, data: data)
+        let samplePTSSeconds = try parseSamplePTSSeconds(stts: stts, data: data, sampleCount: sampleSizes.count, timescale: timescale)
 
         var packetLines: [String] = []
         var packetRecords: [PacketRecord] = []
         var packetIndex = 0
 
-        for location in sampleLocations.prefix(2000) {
+        for (sampleIndex, location) in sampleLocations.prefix(2000).enumerated() {
             guard location.offset >= 0,
                   location.size > 0,
                   location.offset + location.size <= data.count
             else { continue }
 
             let sampleData = data.subdata(in: location.offset..<(location.offset + location.size))
-            let parsed = parsePacketRecords(in: sampleData)
+            let parsed = parsePacketRecords(
+                in: sampleData,
+                sampleIndex: sampleIndex,
+                samplePTSSeconds: sampleIndex < samplePTSSeconds.count ? samplePTSSeconds[sampleIndex] : nil
+            )
 
             for packet in parsed {
                 if packetLines.count < 12 {
                     let payloadPreview = packet.payload.prefix(8).map { String(format: "%02X", $0) }.joined()
-                    packetLines.append("pkt#\(packetIndex) ts=\(packet.timestampTicks) flags=0x\(String(format: "%04X", packet.flags)) len=\(packet.payload.count) payload8=\(payloadPreview)")
+                    let headerSeconds = Double(packet.timestampTicks) / 10_000_000.0
+                    let ptsPart = packet.samplePTSSeconds.map { String(format: "pts=%.6f", $0) } ?? "pts=na"
+                    let deltaPart = packet.samplePTSSeconds.map { String(format: "d=%.6f", headerSeconds - $0) } ?? "d=na"
+                    packetLines.append("pkt#\(packetIndex) sample#\(packet.sampleIndex) ts=\(packet.timestampTicks) \(ptsPart) \(deltaPart) flags=0x\(String(format: "%04X", packet.flags)) len=\(packet.payload.count) payload8=\(payloadPreview)")
                 }
                 packetRecords.append(packet)
                 packetIndex += 1
@@ -96,7 +106,7 @@ extension BasicTelemetryExtractionService {
         )
     }
 
-    func parsePacketRecords(in sampleData: Data) -> [PacketRecord] {
+    func parsePacketRecords(in sampleData: Data, sampleIndex: Int, samplePTSSeconds: Double?) -> [PacketRecord] {
         var records: [PacketRecord] = []
         var cursor = 0
 
@@ -109,11 +119,94 @@ extension BasicTelemetryExtractionService {
             if payloadLength < 0 || cursor + packetSize > sampleData.count { break }
 
             let payload = sampleData.subdata(in: (cursor + 14)..<(cursor + packetSize))
-            records.append(PacketRecord(timestampTicks: timestamp, flags: flags, payload: payload))
+            records.append(
+                PacketRecord(
+                    timestampTicks: timestamp,
+                    flags: flags,
+                    payload: payload,
+                    sampleIndex: sampleIndex,
+                    samplePTSSeconds: samplePTSSeconds
+                )
+            )
             cursor += packetSize
         }
 
         return records
+    }
+
+    func parseTelemetryTimescale(inTelemetryTrak trak: MP4BoxHeader, data: Data) throws -> UInt32 {
+        guard let mdia = try firstChild(named: "mdia", in: trak, data: data),
+              let mdhd = try firstChild(named: "mdhd", in: mdia, data: data)
+        else {
+            throw TelemetryExtractionError.decodeFailed("Missing mdhd in telemetry track")
+        }
+
+        let lower = mdhd.payloadRange.lowerBound
+        let upper = mdhd.payloadRange.upperBound
+        guard lower + 4 <= upper else {
+            throw TelemetryExtractionError.decodeFailed("Invalid mdhd payload")
+        }
+
+        let version = data[lower]
+        if version == 1 {
+            guard lower + 28 <= upper else {
+                throw TelemetryExtractionError.decodeFailed("Invalid mdhd v1 payload")
+            }
+            return data.readUInt32BE(at: lower + 20)
+        } else {
+            guard lower + 20 <= upper else {
+                throw TelemetryExtractionError.decodeFailed("Invalid mdhd v0 payload")
+            }
+            return data.readUInt32BE(at: lower + 12)
+        }
+    }
+
+    func parseSamplePTSSeconds(stts: MP4BoxHeader, data: Data, sampleCount: Int, timescale: UInt32) throws -> [Double] {
+        guard timescale > 0 else {
+            throw TelemetryExtractionError.decodeFailed("Invalid telemetry timescale")
+        }
+
+        let lower = stts.payloadRange.lowerBound
+        let upper = stts.payloadRange.upperBound
+        guard lower + 8 <= upper else {
+            throw TelemetryExtractionError.decodeFailed("Invalid stts payload")
+        }
+
+        let entryCount = Int(data.readUInt32BE(at: lower + 4))
+        var cursor = lower + 8
+        var ptsBySample: [Double] = []
+        ptsBySample.reserveCapacity(sampleCount)
+        var accumulatedTicks: UInt64 = 0
+
+        for _ in 0..<entryCount {
+            guard cursor + 8 <= upper else {
+                throw TelemetryExtractionError.decodeFailed("stts table truncated")
+            }
+            let count = Int(data.readUInt32BE(at: cursor))
+            let delta = UInt64(data.readUInt32BE(at: cursor + 4))
+            cursor += 8
+
+            if count <= 0 { continue }
+            for _ in 0..<count {
+                if ptsBySample.count >= sampleCount { break }
+                ptsBySample.append(Double(accumulatedTicks) / Double(timescale))
+                accumulatedTicks += delta
+            }
+            if ptsBySample.count >= sampleCount { break }
+        }
+
+        if ptsBySample.count < sampleCount {
+            // Pad using the last known cadence to keep indexing stable for diagnostics.
+            let last = ptsBySample.last ?? 0
+            let cadence = 1.0 / Double(timescale)
+            var next = last + cadence
+            while ptsBySample.count < sampleCount {
+                ptsBySample.append(next)
+                next += cadence
+            }
+        }
+
+        return ptsBySample
     }
 
     func parseStszSampleSizes(_ stsz: MP4BoxHeader, data: Data) throws -> [Int] {
@@ -299,6 +392,8 @@ struct PacketRecord {
     let timestampTicks: UInt64
     let flags: UInt16
     let payload: Data
+    let sampleIndex: Int
+    let samplePTSSeconds: Double?
 }
 
 struct PacketPreviewResult {

@@ -1,6 +1,6 @@
 # CaddyVideoOverlay Test Plan
 
-Version: 0.1  
+Version: 0.2  
 Status: Locked for MVP validation  
 Last Updated: 2026-02-15
 
@@ -35,18 +35,20 @@ Delivery sequence source:
    - Deterministic constants/config pinned for regression runs.
 
 ## Functional Test Scenarios
-### Extraction and Planning Scenarios (Current Milestone)
-1. Single-file extraction:
+### Current Milestone Scenarios
+1. Single-file highlights export:
    - Verify telemetry track discovery (`adrv` + `adco`).
-   - Verify resolved required channels are shown.
-   - Verify feature timeline preview is produced.
-2. Multi-file extraction:
-   - Verify each file is processed independently.
-   - Verify one file failure does not block later files.
-3. Alias resolution:
-   - Verify canonical/legacy tags resolve for required channels.
-4. Feature timeline sanity:
-   - Verify timeline has plausible values (rpm, g, controls) on known fixture.
+   - Verify deterministic highlight segments are planned.
+   - Verify a stitched highlights output file is written.
+2. Highlights overlay validation:
+   - Verify overlay appears in output.
+   - Verify values update smoothly (10 Hz timeline + interpolation).
+3. Single-file progress UX:
+   - Verify progress increments continuously during export.
+   - Verify status text transitions analysis -> exporting -> done.
+4. Multi-file processing safety:
+   - Verify one-file failure does not block subsequent files.
+   - Verify per-file status remains clear.
 
 ## Determinism Regression Tests
 1. Re-run identical job inputs/settings at least 3 times:
@@ -55,7 +57,7 @@ Delivery sequence source:
 2. Validate deterministic tie-break behavior:
    - Equal-score candidate segments resolve in a stable order.
 3. Full mode deterministic trimming:
-   - Same input/settings produce identical trim boundaries.
+   - Same input/settings produce identical trim boundaries. (Pending implementation)
 
 ## Telemetry Error Tests
 1. Missing telemetry track (`adrv`/`adco` absent):
@@ -76,11 +78,13 @@ Delivery sequence source:
 2. Segment boundary integrity:
    - Cuts align with expected media timeline points.
 3. Overlay cadence:
-   - Text updates remain stable and readable.
+   - Text and bars update smoothly and remain readable.
 4. Audio continuity:
    - No major audio discontinuities at segment joins.
 5. Spot checks:
    - Overlay values at selected timestamps match telemetry source values.
+6. Highlight seam continuity:
+   - Overlay at segment boundaries maps to correct source timestamps after stitching.
 
 ## Performance and Memory Stability Tests (Apple Silicon)
 1. Throughput test:
@@ -96,13 +100,13 @@ Delivery sequence source:
 | Requirement ID | Requirement | Validation |
 |---|---|---|
 | PRD-01 | Full mode outputs one file per input with auto-trim toggle | Pending render-stage validation |
-| PRD-02 | Highlights mode MVP is per-file output only | Pending planner/render validation |
+| PRD-02 | Highlights mode MVP is per-file output only | Implemented, needs regression validation |
 | PRD-03 | Preset-only controls | UI/behavior verification in full + highlights runs |
-| PRD-04 | Default export is source-matched HEVC | Pending render-stage validation |
+| PRD-04 | Default export is source-matched HEVC | Partial (highlights path uses AVFoundation preset strategy) |
 | PRD-05 | Deterministic reproducible results | Determinism regression suite |
-| PRD-06 | New deterministic rules-based highlight engine | Segment behavior + deterministic checks |
+| PRD-06 | New deterministic rules-based highlight engine | Implemented, needs broader fixture coverage |
 | PRD-07 | Local-only processing | No network dependency in processing paths |
-| PRD-08 | Clear processing status and errors | Extraction and planning scenario checks |
+| PRD-08 | Clear processing status and errors | Implemented; progress UX validated on single-file run |
 | PRD-09 | Apple Silicon, macOS 26+ baseline | Environment baseline verification |
 
 ## Exit Criteria for MVP Validation

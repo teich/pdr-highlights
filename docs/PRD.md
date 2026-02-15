@@ -70,10 +70,8 @@ Provide fast, deterministic, local-first generation of telemetry-overlay driving
 - Single-window workflow.
 - Drag-and-drop file/folder intake for `.mp4`.
 - Mode selector (`Full`, `Highlights`).
-- `Process` action for extraction/planning flow.
-- Copyable in-app diagnostics panels for:
-  - resolved required channels
-  - feature timeline preview
+- `Process` action for export flow.
+- Copyable in-app highlights segment preview.
 - Progress/status feedback and clear failure messages.
 
 ## In Scope (MVP)
@@ -128,4 +126,7 @@ Provide fast, deterministic, local-first generation of telemetry-overlay driving
   - packet header decoding (`timestamp`, `flags`, `payload_len`)
 - Required channel aliases resolve successfully for:
   - speed, throttle, brake, engineSpeed, latAccel, lonAccel
-- Per-second feature timeline preview is live and copyable in UI.
+- Deterministic highlights planner is implemented and exported output is produced.
+- Highlights output has telemetry HUD overlay using native AVFoundation composition.
+- Overlay data path is 10 Hz (decisecond samples) with interpolation for per-frame rendering.
+- Single-file export progress is shown live in UI.
