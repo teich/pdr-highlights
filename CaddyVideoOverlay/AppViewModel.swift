@@ -7,6 +7,7 @@ import CoreImage
 @MainActor
 final class AppViewModel: ObservableObject {
     @Published var selectedMode: ProcessingMode = .highlights
+    @Published var selectedHighlightFilterMode: HighlightFilterMode = .onlyBest
     @Published var droppedFiles: [DroppedFileItem] = []
     @Published var isDropTargeted = false
     @Published var isProcessing = false
@@ -394,7 +395,10 @@ final class AppViewModel: ObservableObject {
                 let scanProgress = Double(index) / Double(max(1, inputs.count))
                 progress = 0.05 + (scanProgress * 0.35)
 
-                let session = try await extractTelemetryOffMain(from: input)
+                let session = try await extractTelemetryOffMain(
+                    from: input,
+                    filterMode: selectedHighlightFilterMode
+                )
                 if !session.highlightSegments.isEmpty {
                     reelInputs.append(
                         HighlightsReelInput(
@@ -446,10 +450,14 @@ final class AppViewModel: ObservableObject {
         }
     }
 
-    private func extractTelemetryOffMain(from input: URL) async throws -> TelemetrySession {
+    private func extractTelemetryOffMain(
+        from input: URL,
+        filterMode: HighlightFilterMode
+    ) async throws -> TelemetrySession {
         let extractor = telemetryExtractor
+        let selectedFilter = filterMode
         return try await Task.detached(priority: .utility) {
-            try await extractor.extract(from: input)
+            try await extractor.extract(from: input, filterMode: selectedFilter)
         }.value
     }
 
@@ -1154,6 +1162,7 @@ struct DroppedFileItem: Identifiable {
     var fileName: String { url.lastPathComponent }
     var maxSpeedMPHValue: Double { quickStats?.maxSpeedMPH ?? -1 }
     var maxRPMValue: Double { quickStats?.maxRPM ?? -1 }
+    var maxCombinedGValue: Double { quickStats?.maxCombinedG ?? -1 }
     var wotSecondsValue: Double { quickStats?.wotSeconds ?? -1 }
     var quickStats: QuickTelemetryStats? {
         if case let .done(stats) = quickScanStatus {

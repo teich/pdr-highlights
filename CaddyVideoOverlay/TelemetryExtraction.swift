@@ -31,6 +31,7 @@ struct OverlayTelemetrySample: Sendable {
 struct QuickTelemetryStats: Sendable {
     let maxSpeedMPH: Double
     let maxRPM: Double
+    let maxCombinedG: Double
     let wotSeconds: Double
     let durationSeconds: Double?
     let fileSizeBytes: UInt64
@@ -54,12 +55,12 @@ enum TelemetryExtractionError: LocalizedError, Sendable {
 }
 
 protocol TelemetryExtractionService: Sendable {
-    nonisolated func extract(from inputURL: URL) async throws -> TelemetrySession
+    nonisolated func extract(from inputURL: URL, filterMode: HighlightFilterMode) async throws -> TelemetrySession
     nonisolated func quickScan(from inputURL: URL) async throws -> QuickTelemetryStats
 }
 
 struct BasicTelemetryExtractionService: TelemetryExtractionService {
-    nonisolated func extract(from inputURL: URL) async throws -> TelemetrySession {
+    nonisolated func extract(from inputURL: URL, filterMode: HighlightFilterMode) async throws -> TelemetrySession {
         guard inputURL.pathExtension.caseInsensitiveCompare("mp4") == .orderedSame else {
             throw TelemetryExtractionError.unsupportedInput("Only MP4 files are supported")
         }
@@ -127,10 +128,14 @@ struct BasicTelemetryExtractionService: TelemetryExtractionService {
 
             let buckets = buildFeatureBuckets(from: observations)
             let contiguousBuckets = buildContiguousBuckets(buckets: buckets)
-            let scores = computeScores(buckets: contiguousBuckets.map(\.bucket))
+            let scores = computeScores(
+                buckets: contiguousBuckets.map(\.bucket),
+                filterMode: filterMode
+            )
             let highlightSegments = selectHighlightSegments(
                 buckets: contiguousBuckets,
-                scores: scores
+                scores: scores,
+                filterMode: filterMode
             )
             let highlightSegmentLines = renderHighlightSegmentPreview(segments: highlightSegments)
             let overlaySamplesByDecisecond = buildOverlaySamplesByDecisecond(observations: observations)
@@ -239,6 +244,12 @@ struct BasicTelemetryExtractionService: TelemetryExtractionService {
 
             let maxSpeedMps = overlaySamplesByDecisecond.values.map(\.speedMps).max() ?? 0
             let maxRPM = overlaySamplesByDecisecond.values.map(\.rpm).max() ?? 0
+            let maxCombinedG = overlaySamplesByDecisecond.values.reduce(into: 0.0) { acc, sample in
+                let g = hypot(sample.latG, sample.lonG)
+                if g > acc {
+                    acc = g
+                }
+            }
             let wotTicks = overlaySamplesByDecisecond.values.reduce(into: 0) { acc, sample in
                 if sample.throttle >= 0.98, sample.brake <= 0.05 {
                     acc += 1
@@ -248,6 +259,7 @@ struct BasicTelemetryExtractionService: TelemetryExtractionService {
             return QuickTelemetryStats(
                 maxSpeedMPH: max(0, maxSpeedMps * 2.2369362921),
                 maxRPM: max(0, maxRPM),
+                maxCombinedG: max(0, maxCombinedG),
                 wotSeconds: Double(wotTicks) / 10.0,
                 durationSeconds: durationSeconds,
                 fileSizeBytes: fileSizeBytes

@@ -1,4 +1,3 @@
-import AppKit
 import SwiftUI
 
 struct ContentView: View {
@@ -20,9 +19,6 @@ struct ContentView: View {
                 filesList
                 modeAndGoSection
                 progressSection
-                if viewModel.selectedMode == .highlights {
-                    highlightSegmentsPanel
-                }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
             .padding(20)
@@ -115,6 +111,16 @@ struct ContentView: View {
                         }
                         .width(92)
 
+                        TableColumn("Max G", value: \.maxCombinedGValue) { file in
+                            if file.quickStats != nil {
+                                Text(String(format: "%.2f", file.maxCombinedGValue))
+                            } else {
+                                Text("—")
+                                    .foregroundStyle(.secondary)
+                            }
+                        }
+                        .width(80)
+
                         TableColumn("WOT (s)", value: \.wotSecondsValue) { file in
                             if file.quickStats != nil {
                                 Text(String(format: "%.1f", file.wotSecondsValue))
@@ -169,6 +175,25 @@ struct ContentView: View {
                 Text(viewModel.selectedMode.detail)
                     .font(.subheadline)
                     .foregroundStyle(.secondary)
+
+                if viewModel.selectedMode == .highlights {
+                    HStack(alignment: .firstTextBaseline, spacing: 10) {
+                        Text("Highlight Filter")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                        Picker("Highlight Filter", selection: $viewModel.selectedHighlightFilterMode) {
+                            ForEach(HighlightFilterMode.allCases) { mode in
+                                Text(mode.title).tag(mode)
+                            }
+                        }
+                        .labelsHidden()
+                        .pickerStyle(.segmented)
+                        .frame(maxWidth: 460)
+                    }
+                    Text(viewModel.selectedHighlightFilterMode.detail)
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
 
                 Divider()
 
@@ -257,41 +282,6 @@ struct ContentView: View {
         }
     }
 
-    private var highlightSegmentsPanel: some View {
-        GroupBox("Highlights Preview") {
-            if viewModel.highlightSegmentPreviewText.isEmpty {
-                Text("No highlight segment preview yet")
-                    .foregroundStyle(.secondary)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-            } else {
-                VStack(alignment: .leading, spacing: 8) {
-                    HStack {
-                        Spacer()
-                        Button("Copy") {
-                            copyHighlightSegmentsToClipboard()
-                        }
-                        .buttonStyle(.bordered)
-                        .controlSize(.small)
-                    }
-
-                    ScrollView {
-                        Text(viewModel.highlightSegmentPreviewText)
-                            .font(.system(.caption, design: .monospaced))
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                    }
-                    .frame(minHeight: 100, maxHeight: 220)
-                    .textSelection(.enabled)
-                }
-            }
-        }
-    }
-
-    private func copyHighlightSegmentsToClipboard() {
-        let text = viewModel.highlightSegmentPreviewText
-        let pasteboard = NSPasteboard.general
-        pasteboard.clearContents()
-        pasteboard.setString(text, forType: .string)
-    }
 }
 
 struct ContentView_Previews: PreviewProvider {

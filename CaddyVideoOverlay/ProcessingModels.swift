@@ -34,3 +34,28 @@ enum ProcessingMode: String, CaseIterable, Identifiable, Codable {
         }
     }
 }
+
+enum HighlightFilterMode: String, CaseIterable, Identifiable, Codable {
+    case onlyBest
+    case maybeInteresting
+
+    var id: String { rawValue }
+
+    var title: String {
+        switch self {
+        case .onlyBest:
+            return "Only Best Clips"
+        case .maybeInteresting:
+            return "Maybe Interesting"
+        }
+    }
+
+    var detail: String {
+        switch self {
+        case .onlyBest:
+            return "Higher confidence scoring with stricter segment selection."
+        case .maybeInteresting:
+            return "Looser filtering to include more possible moments."
+        }
+    }
+}
