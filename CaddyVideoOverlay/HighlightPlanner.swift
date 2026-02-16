@@ -1,7 +1,7 @@
 import Foundation
 
 extension BasicTelemetryExtractionService {
-    func buildContiguousBuckets(buckets: [Int: FeatureBucket]) -> [TimestampedFeatureBucket] {
+    nonisolated func buildContiguousBuckets(buckets: [Int: FeatureBucket]) -> [TimestampedFeatureBucket] {
         guard !buckets.isEmpty else { return [] }
         let sorted = buckets.keys.sorted()
         guard let start = sorted.first, let end = sorted.last else { return [] }
@@ -21,7 +21,7 @@ extension BasicTelemetryExtractionService {
         return output
     }
 
-    func computeScores(buckets: [FeatureBucket]) -> [Double] {
+    nonisolated func computeScores(buckets: [FeatureBucket]) -> [Double] {
         guard !buckets.isEmpty else { return [] }
         var scores = Array(repeating: 0.0, count: buckets.count)
 
@@ -75,7 +75,7 @@ extension BasicTelemetryExtractionService {
         return scores
     }
 
-    func percentile(_ values: [Double], quantile: Double) -> Double {
+    nonisolated func percentile(_ values: [Double], quantile: Double) -> Double {
         guard !values.isEmpty else { return 0 }
         let sorted = values.sorted()
         let clamped = min(1.0, max(0.0, quantile))
@@ -83,7 +83,7 @@ extension BasicTelemetryExtractionService {
         return sorted[min(sorted.count - 1, max(0, index))]
     }
 
-    func selectHighlightSegments(
+    nonisolated func selectHighlightSegments(
         buckets: [TimestampedFeatureBucket],
         scores: [Double]
     ) -> [HighlightSegment] {
@@ -169,7 +169,7 @@ extension BasicTelemetryExtractionService {
         return selected.sorted { $0.startSecond < $1.startSecond }
     }
 
-    func renderHighlightSegmentPreview(segments: [HighlightSegment]) -> [String] {
+    nonisolated func renderHighlightSegmentPreview(segments: [HighlightSegment]) -> [String] {
         guard !segments.isEmpty else {
             return ["No highlight segments selected from current score threshold"]
         }

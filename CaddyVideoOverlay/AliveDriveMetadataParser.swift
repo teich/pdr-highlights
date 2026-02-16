@@ -1,7 +1,7 @@
 import Foundation
 
 extension BasicTelemetryExtractionService {
-    func parseAdcoMetadata(from adco: MP4BoxHeader, data: Data) throws -> MetadataSummary {
+    nonisolated func parseAdcoMetadata(from adco: MP4BoxHeader, data: Data) throws -> MetadataSummary {
         guard adco.payloadRange.count >= 8 else {
             throw TelemetryExtractionError.decodeFailed("Invalid adco sample entry payload")
         }
@@ -24,7 +24,7 @@ extension BasicTelemetryExtractionService {
         return MetadataSummary(unitCount: units.count, adcr: adcrInfo, channelsByID: channelsByID)
     }
 
-    func parseAdud(_ box: MP4BoxHeader, data: Data) throws -> [UInt16: String] {
+    nonisolated func parseAdud(_ box: MP4BoxHeader, data: Data) throws -> [UInt16: String] {
         var reader = BinaryReader(data: data, range: box.payloadRange)
         var units: [UInt16: String] = [:]
 
@@ -37,7 +37,7 @@ extension BasicTelemetryExtractionService {
         return units
     }
 
-    func parseAdcr(_ box: MP4BoxHeader, data: Data) throws -> AdcrInfo {
+    nonisolated func parseAdcr(_ box: MP4BoxHeader, data: Data) throws -> AdcrInfo {
         var reader = BinaryReader(data: data, range: box.payloadRange)
 
         let tableCount = Int(try reader.readUInt8())
@@ -79,7 +79,7 @@ extension BasicTelemetryExtractionService {
         )
     }
 
-    func parseAdcp(
+    nonisolated func parseAdcp(
         _ box: MP4BoxHeader,
         data: Data,
         channelRawTypeByID: [UInt16: UInt8]
@@ -115,7 +115,7 @@ extension BasicTelemetryExtractionService {
         return channels
     }
 
-    func parseCalibration(
+    nonisolated func parseCalibration(
         reader: inout BinaryReader,
         calibrationType: UInt8,
         calibratedDataType: UInt8,
@@ -157,7 +157,7 @@ extension BasicTelemetryExtractionService {
         }
     }
 
-    func numericByteSize(for dataType: UInt8) -> Int {
+    nonisolated func numericByteSize(for dataType: UInt8) -> Int {
         switch dataType {
         case 1, 2: return 1
         case 3, 4: return 2
@@ -216,43 +216,43 @@ struct BinaryReader {
     let upperBound: Int
     private(set) var cursor: Int
 
-    init(data: Data, range: Range<Int>) {
+    nonisolated init(data: Data, range: Range<Int>) {
         self.data = data
         self.upperBound = range.upperBound
         self.cursor = range.lowerBound
     }
 
-    var remaining: Int { max(0, upperBound - cursor) }
+    nonisolated var remaining: Int { max(0, upperBound - cursor) }
 
-    mutating func readUInt8() throws -> UInt8 {
+    nonisolated mutating func readUInt8() throws -> UInt8 {
         try ensure(1)
         let value = data[cursor]
         cursor += 1
         return value
     }
 
-    mutating func readUInt16() throws -> UInt16 {
+    nonisolated mutating func readUInt16() throws -> UInt16 {
         try ensure(2)
         let value = data.readUInt16BE(at: cursor)
         cursor += 2
         return value
     }
 
-    mutating func readUInt64() throws -> UInt64 {
+    nonisolated mutating func readUInt64() throws -> UInt64 {
         try ensure(8)
         let value = data.readUInt64BE(at: cursor)
         cursor += 8
         return value
     }
 
-    mutating func readFloat64BE() throws -> Double {
+    nonisolated mutating func readFloat64BE() throws -> Double {
         try ensure(8)
         let bits = data.readUInt64BE(at: cursor)
         cursor += 8
         return Double(bitPattern: bits)
     }
 
-    mutating func readNumericDouble(_ dataType: UInt8) throws -> Double {
+    nonisolated mutating func readNumericDouble(_ dataType: UInt8) throws -> Double {
         switch dataType {
         case 1: return Double(Int8(bitPattern: try readUInt8()))
         case 2: return Double(try readUInt8())
@@ -290,7 +290,7 @@ struct BinaryReader {
         }
     }
 
-    mutating func readUnsignedValue(byteCount: Int) throws -> UInt64 {
+    nonisolated mutating func readUnsignedValue(byteCount: Int) throws -> UInt64 {
         switch byteCount {
         case 1: return UInt64(try readUInt8())
         case 2: return UInt64(try readUInt16())
@@ -306,7 +306,7 @@ struct BinaryReader {
         }
     }
 
-    mutating func readNullTerminatedUTF8() throws -> String {
+    nonisolated mutating func readNullTerminatedUTF8() throws -> String {
         var end = cursor
         while end < upperBound, data[end] != 0 { end += 1 }
         guard end < upperBound else {
@@ -318,7 +318,7 @@ struct BinaryReader {
         return String(data: strData, encoding: .utf8) ?? ""
     }
 
-    private mutating func ensure(_ count: Int) throws {
+    nonisolated private mutating func ensure(_ count: Int) throws {
         guard cursor + count <= upperBound else {
             throw TelemetryExtractionError.decodeFailed("Binary read out of bounds")
         }

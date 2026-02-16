@@ -384,13 +384,37 @@ final class AppViewModel: ObservableObject {
     private func runHighlightsReelExport(inputs: [URL], outputTarget: OutputTarget) async {
         do {
             let outputURL = try buildHighlightsReelOutputURL(from: outputTarget)
+            var reelInputs: [HighlightsReelInput] = []
+            var previewLines: [String] = []
+
+            for (index, input) in inputs.enumerated() {
+                let sequence = index + 1
+                activeFileName = input.lastPathComponent
+                statusMessage = "Analyzing \(input.lastPathComponent) (\(sequence)/\(inputs.count))"
+                let scanProgress = Double(index) / Double(max(1, inputs.count))
+                progress = 0.05 + (scanProgress * 0.35)
+
+                let session = try await extractTelemetryOffMain(from: input)
+                if !session.highlightSegments.isEmpty {
+                    reelInputs.append(
+                        HighlightsReelInput(
+                            inputURL: input,
+                            highlightSegments: session.highlightSegments,
+                            overlaySamplesByDecisecond: session.overlaySamplesByDecisecond
+                        )
+                    )
+                    previewLines.append("[\(input.lastPathComponent)]")
+                    previewLines.append(contentsOf: session.highlightSegmentLines)
+                    previewLines.append("")
+                }
+
+                let completedProgress = Double(sequence) / Double(max(1, inputs.count))
+                progress = 0.05 + (completedProgress * 0.35)
+                await Task.yield()
+            }
+
             activeFileName = nil
-            statusMessage = "Analyzing \(inputs.count) selected file(s)…"
-            progress = 0.05
-            let analysis = try await analyzeHighlightsInputsOffMain(inputs: inputs)
-            let reelInputs = analysis.reelInputs
-            let previewLines = analysis.previewLines
-            let previewText = analysis.previewText
+            let previewText = previewLines.joined(separator: "\n")
             progress = 0.45
 
             guard !reelInputs.isEmpty else {
@@ -424,38 +448,8 @@ final class AppViewModel: ObservableObject {
 
     private func extractTelemetryOffMain(from input: URL) async throws -> TelemetrySession {
         let extractor = telemetryExtractor
-        return try await Task.detached(priority: .userInitiated) {
+        return try await Task.detached(priority: .utility) {
             try await extractor.extract(from: input)
-        }.value
-    }
-
-    private func analyzeHighlightsInputsOffMain(inputs: [URL]) async throws -> HighlightsAnalysisResult {
-        let extractor = telemetryExtractor
-        return try await Task.detached(priority: .userInitiated) {
-            var reelInputs: [HighlightsReelInput] = []
-            var previewLines: [String] = []
-
-            for input in inputs {
-                let session = try await extractor.extract(from: input)
-                if !session.highlightSegments.isEmpty {
-                    reelInputs.append(
-                        HighlightsReelInput(
-                            inputURL: input,
-                            highlightSegments: session.highlightSegments,
-                            overlaySamplesByDecisecond: session.overlaySamplesByDecisecond
-                        )
-                    )
-                    previewLines.append("[\(input.lastPathComponent)]")
-                    previewLines.append(contentsOf: session.highlightSegmentLines)
-                    previewLines.append("")
-                }
-            }
-
-            return HighlightsAnalysisResult(
-                reelInputs: reelInputs,
-                previewLines: previewLines,
-                previewText: previewLines.joined(separator: "\n")
-            )
         }.value
     }
 
@@ -1241,10 +1235,4 @@ private struct HighlightsReelInput {
     let inputURL: URL
     let highlightSegments: [PlannedSegment]
     let overlaySamplesByDecisecond: [Int: OverlayTelemetrySample]
-}
-
-private struct HighlightsAnalysisResult {
-    let reelInputs: [HighlightsReelInput]
-    let previewLines: [String]
-    let previewText: String
 }

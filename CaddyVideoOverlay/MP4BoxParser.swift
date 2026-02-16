@@ -1,7 +1,7 @@
 import Foundation
 
 extension BasicTelemetryExtractionService {
-    func telemetryHandlerType(inTrak trak: MP4BoxHeader, data: Data) throws -> String? {
+    nonisolated func telemetryHandlerType(inTrak trak: MP4BoxHeader, data: Data) throws -> String? {
         guard let mdia = try firstChild(named: "mdia", in: trak, data: data),
               let hdlr = try firstChild(named: "hdlr", in: mdia, data: data)
         else {
@@ -15,7 +15,7 @@ extension BasicTelemetryExtractionService {
         return data.readFourCC(at: hdlr.payloadRange.lowerBound + 8)
     }
 
-    func stsdEntryBoxes(inTelemetryTrak trak: MP4BoxHeader, data: Data) throws -> [MP4BoxHeader] {
+    nonisolated func stsdEntryBoxes(inTelemetryTrak trak: MP4BoxHeader, data: Data) throws -> [MP4BoxHeader] {
         let (_, _, _, stsd, _) = try telemetrySampleTables(inTelemetryTrak: trak, data: data)
         guard stsd.payloadRange.count >= 8 else {
             throw TelemetryExtractionError.decodeFailed("Invalid stsd payload size")
@@ -34,7 +34,7 @@ extension BasicTelemetryExtractionService {
         return entries
     }
 
-    func telemetrySampleTables(
+    nonisolated func telemetrySampleTables(
         inTelemetryTrak trak: MP4BoxHeader,
         data: Data
     ) throws -> (stbl: MP4BoxHeader, stsz: MP4BoxHeader, stsc: MP4BoxHeader, stsd: MP4BoxHeader, stts: MP4BoxHeader) {
@@ -52,7 +52,7 @@ extension BasicTelemetryExtractionService {
         return (stbl, stsz, stsc, stsd, stts)
     }
 
-    func extractPacketPreview(inTelemetryTrak trak: MP4BoxHeader, data: Data, maxSamples: Int = 2000) throws -> PacketPreviewResult {
+    nonisolated func extractPacketPreview(inTelemetryTrak trak: MP4BoxHeader, data: Data, maxSamples: Int = 2000) throws -> PacketPreviewResult {
         let (stbl, stsz, stsc, _, stts) = try telemetrySampleTables(inTelemetryTrak: trak, data: data)
         let chunkBox = try firstChild(named: "stco", in: stbl, data: data)
             ?? firstChild(named: "co64", in: stbl, data: data)
@@ -106,7 +106,7 @@ extension BasicTelemetryExtractionService {
         )
     }
 
-    func parsePacketRecords(in sampleData: Data, sampleIndex: Int, samplePTSSeconds: Double?) -> [PacketRecord] {
+    nonisolated func parsePacketRecords(in sampleData: Data, sampleIndex: Int, samplePTSSeconds: Double?) -> [PacketRecord] {
         var records: [PacketRecord] = []
         var cursor = 0
 
@@ -134,7 +134,7 @@ extension BasicTelemetryExtractionService {
         return records
     }
 
-    func parseTelemetryTimescale(inTelemetryTrak trak: MP4BoxHeader, data: Data) throws -> UInt32 {
+    nonisolated func parseTelemetryTimescale(inTelemetryTrak trak: MP4BoxHeader, data: Data) throws -> UInt32 {
         guard let mdia = try firstChild(named: "mdia", in: trak, data: data),
               let mdhd = try firstChild(named: "mdhd", in: mdia, data: data)
         else {
@@ -161,7 +161,7 @@ extension BasicTelemetryExtractionService {
         }
     }
 
-    func parseSamplePTSSeconds(stts: MP4BoxHeader, data: Data, sampleCount: Int, timescale: UInt32) throws -> [Double] {
+    nonisolated func parseSamplePTSSeconds(stts: MP4BoxHeader, data: Data, sampleCount: Int, timescale: UInt32) throws -> [Double] {
         guard timescale > 0 else {
             throw TelemetryExtractionError.decodeFailed("Invalid telemetry timescale")
         }
@@ -209,7 +209,7 @@ extension BasicTelemetryExtractionService {
         return ptsBySample
     }
 
-    func parseStszSampleSizes(_ stsz: MP4BoxHeader, data: Data) throws -> [Int] {
+    nonisolated func parseStszSampleSizes(_ stsz: MP4BoxHeader, data: Data) throws -> [Int] {
         let lower = stsz.payloadRange.lowerBound
         let upper = stsz.payloadRange.upperBound
         guard lower + 12 <= upper else { throw TelemetryExtractionError.decodeFailed("Invalid stsz payload") }
@@ -229,7 +229,7 @@ extension BasicTelemetryExtractionService {
         return sizes
     }
 
-    func parseChunkOffsets(_ box: MP4BoxHeader, data: Data) throws -> [Int] {
+    nonisolated func parseChunkOffsets(_ box: MP4BoxHeader, data: Data) throws -> [Int] {
         let lower = box.payloadRange.lowerBound
         let upper = box.payloadRange.upperBound
         guard lower + 8 <= upper else { throw TelemetryExtractionError.decodeFailed("Invalid \(box.type) payload") }
@@ -257,7 +257,7 @@ extension BasicTelemetryExtractionService {
         return offsets
     }
 
-    func parseStscEntries(_ stsc: MP4BoxHeader, data: Data) throws -> [StscEntry] {
+    nonisolated func parseStscEntries(_ stsc: MP4BoxHeader, data: Data) throws -> [StscEntry] {
         let lower = stsc.payloadRange.lowerBound
         let upper = stsc.payloadRange.upperBound
         guard lower + 8 <= upper else { throw TelemetryExtractionError.decodeFailed("Invalid stsc payload") }
@@ -281,7 +281,7 @@ extension BasicTelemetryExtractionService {
         return entries
     }
 
-    func mapSamplesToOffsets(sampleSizes: [Int], chunkOffsets: [Int], stscEntries: [StscEntry]) throws -> [SampleLocation] {
+    nonisolated func mapSamplesToOffsets(sampleSizes: [Int], chunkOffsets: [Int], stscEntries: [StscEntry]) throws -> [SampleLocation] {
         guard !stscEntries.isEmpty else { throw TelemetryExtractionError.decodeFailed("stsc has no entries") }
 
         var result: [SampleLocation] = []
@@ -314,12 +314,12 @@ extension BasicTelemetryExtractionService {
         return result
     }
 
-    func firstChild(named type: String, in parent: MP4BoxHeader, data: Data) throws -> MP4BoxHeader? {
+    nonisolated func firstChild(named type: String, in parent: MP4BoxHeader, data: Data) throws -> MP4BoxHeader? {
         let children = try parseBoxes(in: data, range: parent.payloadRange)
         return children.first(where: { $0.type == type })
     }
 
-    func parseBoxes(in data: Data, range: Range<Int>) throws -> [MP4BoxHeader] {
+    nonisolated func parseBoxes(in data: Data, range: Range<Int>) throws -> [MP4BoxHeader] {
         var output: [MP4BoxHeader] = []
         var cursor = range.lowerBound
 
@@ -332,7 +332,7 @@ extension BasicTelemetryExtractionService {
         return output
     }
 
-    func parseSingleBox(in data: Data, at offset: Int, upperBound: Int) throws -> MP4BoxHeader {
+    nonisolated func parseSingleBox(in data: Data, at offset: Int, upperBound: Int) throws -> MP4BoxHeader {
         guard offset + 8 <= upperBound else {
             throw TelemetryExtractionError.decodeFailed("Invalid MP4 box header bounds")
         }
@@ -375,7 +375,7 @@ struct MP4BoxHeader: Sendable {
     let offset: Int
     let headerSize: Int
 
-    var payloadRange: Range<Int> {
+    nonisolated var payloadRange: Range<Int> {
         (offset + headerSize)..<(offset + size)
     }
 }
@@ -407,13 +407,13 @@ struct PacketPreviewResult {
 }
 
 extension Data {
-    func readUInt16BE(at offset: Int) -> UInt16 {
+    nonisolated func readUInt16BE(at offset: Int) -> UInt16 {
         let b0 = UInt16(self[offset]) << 8
         let b1 = UInt16(self[offset + 1])
         return b0 | b1
     }
 
-    func readUInt32BE(at offset: Int) -> UInt32 {
+    nonisolated func readUInt32BE(at offset: Int) -> UInt32 {
         let b0 = UInt32(self[offset]) << 24
         let b1 = UInt32(self[offset + 1]) << 16
         let b2 = UInt32(self[offset + 2]) << 8
@@ -421,13 +421,13 @@ extension Data {
         return b0 | b1 | b2 | b3
     }
 
-    func readUInt64BE(at offset: Int) -> UInt64 {
+    nonisolated func readUInt64BE(at offset: Int) -> UInt64 {
         let hi = UInt64(readUInt32BE(at: offset)) << 32
         let lo = UInt64(readUInt32BE(at: offset + 4))
         return hi | lo
     }
 
-    func readFourCC(at offset: Int) -> String {
+    nonisolated func readFourCC(at offset: Int) -> String {
         let bytes = [self[offset], self[offset + 1], self[offset + 2], self[offset + 3]]
         return String(bytes: bytes, encoding: .ascii) ?? "????"
     }

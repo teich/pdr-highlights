@@ -1,7 +1,7 @@
 import Foundation
 
 extension BasicTelemetryExtractionService {
-    func decodeObservations(
+    nonisolated func decodeObservations(
         packetRecords: [PacketRecord],
         metadata: MetadataSummary,
         resolved: ResolvedChannels,
@@ -74,7 +74,7 @@ extension BasicTelemetryExtractionService {
         return observations
     }
 
-    func buildFeatureBuckets(from observations: [Observation]) -> [Int: FeatureBucket] {
+    nonisolated func buildFeatureBuckets(from observations: [Observation]) -> [Int: FeatureBucket] {
         var buckets: [Int: FeatureBucket] = [:]
 
         for obs in observations {
@@ -109,7 +109,7 @@ extension BasicTelemetryExtractionService {
         return buckets
     }
 
-    func buildOverlaySamplesByDecisecond(observations: [Observation]) -> [Int: OverlayTelemetrySample] {
+    nonisolated func buildOverlaySamplesByDecisecond(observations: [Observation]) -> [Int: OverlayTelemetrySample] {
         guard !observations.isEmpty else { return [:] }
 
         var partialByDecisecond: [Int: PartialOverlaySample] = [:]
@@ -159,18 +159,18 @@ extension BasicTelemetryExtractionService {
         return output
     }
 
-    func clamp(_ value: Double, min: Double, max: Double) -> Double {
+    nonisolated func clamp(_ value: Double, min: Double, max: Double) -> Double {
         Swift.max(min, Swift.min(max, value))
     }
 
-    func normalizeSteeringDegrees(_ value: Double) -> Double {
+    nonisolated func normalizeSteeringDegrees(_ value: Double) -> Double {
         if abs(value) <= Double.pi * 1.5 {
             return value * 180.0 / Double.pi
         }
         return value
     }
 
-    func applyCalibration(channel: ChannelInfo, raw: RawValue) -> Double {
+    nonisolated func applyCalibration(channel: ChannelInfo, raw: RawValue) -> Double {
         switch channel.calibration {
         case let .numeric(gain, offset, minRaw, maxRaw):
             let clamped = min(max(raw.doubleValue, minRaw), maxRaw)
@@ -182,7 +182,7 @@ extension BasicTelemetryExtractionService {
         }
     }
 
-    func readRawPayloadValue(from data: Data, at cursor: inout Int, rawType: UInt8) -> RawValue? {
+    nonisolated func readRawPayloadValue(from data: Data, at cursor: inout Int, rawType: UInt8) -> RawValue? {
         let size = numericByteSize(for: rawType)
         guard cursor + size <= data.count else {
             return nil
@@ -240,7 +240,7 @@ enum RequiredChannelKey: String, CaseIterable {
     case lonAccel
     case steeringAngle
 
-    var aliases: [String] {
+    nonisolated var aliases: [String] {
         switch self {
         case .speed:
             return ["com.cosworth.channel.speed", "com.cosworth.channel.location.speed", "com.cosworth.channel.gps.speed"]
@@ -269,7 +269,7 @@ enum RequiredChannelKey: String, CaseIterable {
 struct ChannelResolver {
     let channelsByID: [UInt16: ChannelInfo]
 
-    func resolveRequiredChannels() -> ResolvedChannels {
+    nonisolated func resolveRequiredChannels() -> ResolvedChannels {
         var byKey: [RequiredChannelKey: UInt16] = [:]
         var lines: [String] = []
 
@@ -313,6 +313,8 @@ struct FeatureBucket {
     var latAbsMaxG: Double = 0
     var lonAbsMaxG: Double = 0
     var sampleCount: Int = 0
+
+    nonisolated init() {}
 }
 
 private struct PartialOverlaySample {
@@ -323,10 +325,12 @@ private struct PartialOverlaySample {
     var latG: Double?
     var lonG: Double?
     var steeringDeg: Double?
+
+    nonisolated init() {}
 }
 
 private extension OverlayTelemetrySample {
-    func applying(_ partial: PartialOverlaySample) -> OverlayTelemetrySample {
+    nonisolated func applying(_ partial: PartialOverlaySample) -> OverlayTelemetrySample {
         OverlayTelemetrySample(
             speedMps: partial.speedMps ?? speedMps,
             throttle: partial.throttle ?? throttle,
