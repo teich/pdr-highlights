@@ -1,39 +1,40 @@
 import SwiftUI
+import AppKit
+import AVKit
 
 struct ContentView: View {
     @StateObject private var viewModel = AppViewModel()
-    @State private var sortOrder: [KeyPathComparator<DroppedFileItem>] = [
-        KeyPathComparator(\.fileName, order: .forward)
-    ]
     @State private var tableSelection: Set<String> = []
+    @State private var previewPlayer: AVPlayer?
+    @State private var previewPathKey: String?
+    @State private var selectedHighlightSegmentIndex: Int?
+    @State private var isExportModalPresented = false
 
     var body: some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: 16) {
-                Text("CaddyVideoOverlay")
-                    .font(.largeTitle.weight(.semibold))
-
-                Text("Drop files, choose mode, then go.")
-                    .foregroundStyle(.secondary)
-
-                filesList
-                modeAndGoSection
-                progressSection
-            }
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .padding(20)
+        NavigationSplitView {
+            sidebar
+        } detail: {
+            detailPane
         }
-        .frame(minWidth: 760, minHeight: 560)
+        .navigationSplitViewStyle(.balanced)
+        .frame(minWidth: 980, minHeight: 620)
         .onAppear {
             tableSelection = viewModel.selectedFilePathKeys
+            refreshSelectedContextIfNeeded()
         }
         .onChange(of: tableSelection) { _, newSelection in
             viewModel.setSelectedFilePathKeys(newSelection)
+            refreshSelectedContextIfNeeded()
         }
         .onChange(of: viewModel.selectedFilePathKeys) { _, newSelection in
             if newSelection != tableSelection {
                 tableSelection = newSelection
             }
+            refreshSelectedContextIfNeeded()
+        }
+        .onChange(of: viewModel.selectedHighlightFilterMode) { _, _ in
+            viewModel.invalidateHighlightPreviewCache()
+            refreshSelectedContextIfNeeded()
         }
         .onChange(of: viewModel.droppedFiles.map(\.pathKey)) { _, pathKeys in
             let validKeys = Set(pathKeys)
@@ -41,247 +42,439 @@ struct ContentView: View {
             if filtered != tableSelection {
                 tableSelection = filtered
             }
+            refreshSelectedContextIfNeeded()
         }
-        .alert(
-            viewModel.completionSummary?.title ?? "Done",
-            isPresented: $viewModel.isCompletionAlertPresented,
-            presenting: viewModel.completionSummary
-        ) { summary in
-            if !summary.outputURLs.isEmpty {
-                Button("Show in Finder") {
-                    viewModel.revealInFinder(urls: summary.outputURLs)
-                }
-            }
-            Button("OK", role: .cancel) {
-                viewModel.dismissCompletionAlert()
-            }
-        } message: { summary in
-            Text(summary.message)
+        .onChange(of: viewModel.droppedFiles.map(\.quickScanLabel)) { _, _ in
+            refreshSelectedContextIfNeeded()
         }
-    }
-
-    private var filesList: some View {
-        GroupBox("1. Files (\(viewModel.droppedFiles.count), selected \(viewModel.selectedFileCount))") {
-            ZStack {
-                RoundedRectangle(cornerRadius: 10)
-                    .fill(viewModel.isDropTargeted ? Color.accentColor.opacity(0.10) : Color.secondary.opacity(0.04))
-                RoundedRectangle(cornerRadius: 10)
-                    .stroke(
-                        viewModel.isDropTargeted ? Color.accentColor : Color.secondary.opacity(0.22),
-                        style: StrokeStyle(lineWidth: viewModel.isDropTargeted ? 1.6 : 1, dash: viewModel.droppedFiles.isEmpty ? [6] : [])
-                    )
-
-                if viewModel.droppedFiles.isEmpty {
-                    VStack(spacing: 8) {
-                        Image(systemName: "square.and.arrow.down")
-                            .font(.system(size: 28, weight: .medium))
-                        Text("Drop MP4 files here")
-                            .font(.headline)
-                        Text("Shift-click and command-click work once files are listed")
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                    }
-                    .padding(16)
-                } else {
-                    Table(sortedDroppedFiles, selection: $tableSelection, sortOrder: $sortOrder) {
-                        TableColumn("File", value: \.fileName) { file in
-                            Text(file.fileName)
-                                .lineLimit(1)
-                                .truncationMode(.middle)
-                        }
-                        .width(min: 150, ideal: 180, max: 280)
-
-                        TableColumn("Max MPH", value: \.maxSpeedMPHValue) { file in
-                            if file.quickStats != nil {
-                                Text(String(format: "%.0f", file.maxSpeedMPHValue))
-                            } else {
-                                Text("—")
-                                    .foregroundStyle(.secondary)
-                            }
-                        }
-                        .width(84)
-
-                        TableColumn("Max RPM", value: \.maxRPMValue) { file in
-                            if file.quickStats != nil {
-                                Text(String(format: "%.0f", file.maxRPMValue))
-                            } else {
-                                Text("—")
-                                    .foregroundStyle(.secondary)
-                            }
-                        }
-                        .width(92)
-
-                        TableColumn("Max G", value: \.maxCombinedGValue) { file in
-                            if file.quickStats != nil {
-                                Text(String(format: "%.2f", file.maxCombinedGValue))
-                            } else {
-                                Text("—")
-                                    .foregroundStyle(.secondary)
-                            }
-                        }
-                        .width(80)
-
-                        TableColumn("WOT (s)", value: \.wotSecondsValue) { file in
-                            if file.quickStats != nil {
-                                Text(String(format: "%.1f", file.wotSecondsValue))
-                            } else {
-                                Text("—")
-                                    .foregroundStyle(.secondary)
-                            }
-                        }
-                        .width(84)
-
-                        TableColumn("Scan", value: \.quickScanLabel) { file in
-                            scanStatusCell(for: file.quickScanStatus)
-                        }
-                        .width(86)
-                    }
-                    .clipShape(RoundedRectangle(cornerRadius: 9))
-                }
+        .onChange(of: viewModel.isProcessing) { _, isProcessing in
+            if isProcessing {
+                isExportModalPresented = true
             }
-            .frame(minHeight: 210)
-            .dropDestination(for: URL.self, action: { dropped, _ in
-                viewModel.addDroppedURLs(dropped)
-                return true
-            }, isTargeted: { targeted in
-                viewModel.isDropTargeted = targeted
-            })
+        }
+        .onChange(of: viewModel.isCompletionAlertPresented) { _, isPresented in
+            if isPresented {
+                isExportModalPresented = true
+            }
+        }
+        .onDisappear {
+            previewPlayer?.pause()
+        }
+        .sheet(isPresented: $isExportModalPresented) {
+            exportProgressModal
         }
     }
 
-    private var modeAndGoSection: some View {
-        GroupBox("2. Mode And Go") {
-            VStack(alignment: .leading, spacing: 12) {
-                HStack(spacing: 12) {
-                    Picker("Mode", selection: $viewModel.selectedMode) {
-                        ForEach(ProcessingMode.allCases) { mode in
-                            Text(mode.title).tag(mode)
-                        }
-                    }
-                    .labelsHidden()
-                    .pickerStyle(.segmented)
-                    .frame(maxWidth: 420)
+    private var sidebar: some View {
+        VStack(spacing: 0) {
+            List(selection: $tableSelection) {
+                sidebarSection(title: "Processed", files: viewModel.processedFiles)
+                sidebarSection(title: "Processing", files: viewModel.processingFiles)
+                sidebarSection(title: "Pending", files: viewModel.pendingFiles)
+            }
+            .listStyle(.sidebar)
 
-                    Spacer()
+            Divider()
 
-                    Button(viewModel.goButtonTitle) {
-                        viewModel.process()
-                    }
-                    .buttonStyle(.borderedProminent)
-                    .keyboardShortcut(.defaultAction)
-                    .disabled(viewModel.selectedFileCount == 0 || viewModel.isProcessing)
+            HStack {
+                Button {
+                    chooseFiles()
+                } label: {
+                    Label("Add Files", systemImage: "plus")
                 }
 
-                Text(viewModel.selectedMode.detail)
-                    .font(.subheadline)
+                Spacer()
+
+                Button("Clear", role: .destructive) {
+                    viewModel.clearFiles()
+                }
+                .disabled(viewModel.droppedFiles.isEmpty || viewModel.isProcessing)
+            }
+            .padding(12)
+        }
+        .navigationSplitViewColumnWidth(min: 300, ideal: 340)
+        .dropDestination(for: URL.self, action: { dropped, _ in
+            viewModel.addDroppedURLs(dropped)
+            return true
+        }, isTargeted: { targeted in
+            viewModel.isDropTargeted = targeted
+        })
+        .overlay {
+            if viewModel.droppedFiles.isEmpty {
+                ContentUnavailableView(
+                    "No Files Yet",
+                    systemImage: "film.stack",
+                    description: Text("Drop MP4 files here or use Add Files")
+                )
+                .padding()
+            }
+        }
+    }
+
+    private func sidebarSection(title: String, files: [DroppedFileItem]) -> some View {
+        Section {
+            if files.isEmpty {
+                Text("None")
+                    .font(.caption)
                     .foregroundStyle(.secondary)
+            } else {
+                ForEach(files) { file in
+                    sidebarRow(for: file)
+                        .tag(file.pathKey)
+                }
+            }
+        } header: {
+            Text("\(title) (\(files.count))")
+        }
+    }
 
-                if viewModel.selectedMode == .highlights {
-                    HStack(alignment: .firstTextBaseline, spacing: 10) {
-                        Text("Highlight Filter")
-                            .font(.caption)
+    private func sidebarRow(for file: DroppedFileItem) -> some View {
+        HStack(alignment: .top, spacing: 10) {
+            Group {
+                if let thumbnail = viewModel.thumbnailByPath[file.pathKey] {
+                    Image(nsImage: thumbnail)
+                        .resizable()
+                        .scaledToFill()
+                } else {
+                    RoundedRectangle(cornerRadius: 6)
+                        .fill(Color.secondary.opacity(0.18))
+                        .overlay {
+                            Image(systemName: "video")
+                                .font(.system(size: 15, weight: .medium))
+                                .foregroundStyle(.secondary)
+                        }
+                }
+            }
+            .frame(width: 64, height: 40)
+            .clipShape(RoundedRectangle(cornerRadius: 6))
+
+            VStack(alignment: .leading, spacing: 2) {
+                HStack(spacing: 6) {
+                    Image(systemName: viewModel.selectedFilePathKeys.contains(file.pathKey) ? "checkmark.circle.fill" : "circle")
+                        .foregroundStyle(viewModel.selectedFilePathKeys.contains(file.pathKey) ? Color.accentColor : Color.secondary)
+                    Text(file.fileName)
+                        .lineLimit(1)
+                        .truncationMode(.middle)
+                }
+
+                HStack(spacing: 8) {
+                    Text(file.durationLabel)
+                        .foregroundStyle(.secondary)
+                    Text(file.quickScanLabel)
+                        .foregroundStyle(scanStatusColor(file.quickScanStatus))
+                }
+                .font(.caption)
+
+                Text(file.quickStatsSummary)
+                    .font(.caption2)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+            }
+        }
+        .padding(.vertical, 2)
+        .contentShape(Rectangle())
+    }
+
+    private var detailPane: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            previewSection
+            highlightsStripSection
+            controlBar
+            // summarySection
+        }
+        .padding(16)
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+    }
+
+    private var previewSection: some View {
+        GroupBox {
+            VStack(alignment: .leading, spacing: 8) {
+                Text(primarySelectedFile?.fileName ?? "No selected file")
+                    .font(.headline)
+                ZStack {
+                    RoundedRectangle(cornerRadius: 10)
+                        .fill(Color.black)
+                    if let previewPlayer {
+                        VideoPlayer(player: previewPlayer)
+                            .clipShape(RoundedRectangle(cornerRadius: 10))
+                    } else {
+                        ContentUnavailableView(
+                            "Preview Unavailable",
+                            systemImage: "play.rectangle",
+                            description: Text("Select a file in the sidebar to preview")
+                        )
+                    }
+                }
+                .frame(minHeight: 320)
+            }
+        }
+    }
+
+    private var highlightsStripSection: some View {
+        GroupBox(highlightStripTitle) {
+            VStack(alignment: .leading, spacing: 8) {
+                GeometryReader { proxy in
+                    let bars = timelineBars
+                    ZStack(alignment: .leading) {
+                        RoundedRectangle(cornerRadius: 4)
+                            .fill(Color.secondary.opacity(0.18))
+                            .frame(height: 44)
+
+                        ForEach(Array(bars.enumerated()), id: \.offset) { index, bar in
+                            Button {
+                                selectedHighlightSegmentIndex = index
+                                seekPreview(to: bar.segment.startSecond)
+                            } label: {
+                                RoundedRectangle(cornerRadius: 2)
+                                    .fill(selectedHighlightSegmentIndex == index ? Color.accentColor : Color.accentColor.opacity(0.75))
+                                    .overlay {
+                                        if selectedHighlightSegmentIndex == index {
+                                            RoundedRectangle(cornerRadius: 2)
+                                                .stroke(Color.white.opacity(0.8), lineWidth: 1)
+                                        }
+                                    }
+                                    .frame(width: proxy.size.width * bar.widthRatio, height: 44)
+                            }
+                            .buttonStyle(.plain)
+                            .offset(x: proxy.size.width * bar.startRatio, y: 0)
+                        }
+                    }
+                }
+                .frame(height: 44)
+            }
+        }
+    }
+
+    private var controlBar: some View {
+        GroupBox {
+            HStack(alignment: .top, spacing: 16) {
+                VStack(alignment: .leading, spacing: 10) {
+                    HStack(spacing: 10) {
+                        Text("Mode")
                             .foregroundStyle(.secondary)
-                        Picker("Highlight Filter", selection: $viewModel.selectedHighlightFilterMode) {
-                            ForEach(HighlightFilterMode.allCases) { mode in
+                            .frame(width: 84, alignment: .leading)
+                        Picker("Mode", selection: $viewModel.selectedMode) {
+                            ForEach(ProcessingMode.allCases) { mode in
                                 Text(mode.title).tag(mode)
                             }
                         }
+                        .pickerStyle(.menu)
                         .labelsHidden()
-                        .pickerStyle(.segmented)
-                        .frame(maxWidth: 460)
+                        .frame(width: 220, alignment: .leading)
                     }
-                    Text(viewModel.selectedHighlightFilterMode.detail)
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
+
+                    if viewModel.selectedMode == .highlights {
+                        HStack(spacing: 10) {
+                            Text("Highlight Filter")
+                                .foregroundStyle(.secondary)
+                                .frame(width: 84, alignment: .leading)
+                            Picker("Highlight Filter", selection: $viewModel.selectedHighlightFilterMode) {
+                                ForEach(HighlightFilterMode.allCases) { mode in
+                                    Text(mode.title).tag(mode)
+                                }
+                            }
+                            .pickerStyle(.menu)
+                            .labelsHidden()
+                            .frame(width: 220, alignment: .leading)
+                        }
+                    }
                 }
 
-                Divider()
+                Spacer()
 
-                Grid(alignment: .leading, horizontalSpacing: 26, verticalSpacing: 10) {
-                    GridRow {
-                        planMetricView(title: "Output", value: viewModel.planOutputSummary)
-                        planMetricView(title: "Selected", value: viewModel.planSelectionSummary)
-                        planMetricView(title: "Length", value: viewModel.planDurationSummary)
-                    }
-                    GridRow {
-                        planMetricView(title: "WOT", value: viewModel.planWOTSummary)
-                        planMetricView(title: "Peak Speed", value: viewModel.planPeakSpeedSummary)
-                        planMetricView(title: "Size", value: viewModel.planSizeSummary)
-                    }
+                Button(viewModel.goButtonTitle) {
+                    viewModel.process()
                 }
-                .frame(maxWidth: .infinity, alignment: .leading)
-
-                HStack {
-                    Button("Clear Files", role: .destructive) {
-                        viewModel.clearFiles()
-                    }
-                    .disabled(viewModel.droppedFiles.isEmpty || viewModel.isProcessing)
-                    Spacer()
-                }
+                .buttonStyle(.borderedProminent)
+                .controlSize(.large)
+                .font(.title3.weight(.semibold))
+                .keyboardShortcut(.defaultAction)
+                .disabled(viewModel.selectedFileCount == 0 || viewModel.isProcessing)
             }
         }
     }
 
-    private func planMetricView(title: String, value: String) -> some View {
-        VStack(alignment: .leading, spacing: 2) {
+    // private var summarySection: some View {
+    //     GroupBox("Output Summary") {
+    //         HStack(spacing: 28) {
+    //             summaryMetric(title: "Selected", value: viewModel.planSelectionSummary)
+    //             summaryMetric(title: "Output", value: viewModel.planOutputSummary)
+    //             summaryMetric(title: "Duration", value: viewModel.planDurationSummary)
+    //             summaryMetric(title: "Peak Speed", value: viewModel.planPeakSpeedSummary)
+    //             summaryMetric(title: "WOT", value: viewModel.planWOTSummary)
+    //             summaryMetric(title: "Size", value: viewModel.planSizeSummary)
+    //         }
+    //         .frame(maxWidth: .infinity, alignment: .leading)
+    //     }
+    // }
+
+    private func summaryMetric(title: String, value: String) -> some View {
+        VStack(alignment: .leading, spacing: 3) {
             Text(title)
                 .font(.caption)
                 .foregroundStyle(.secondary)
             Text(value)
-                .font(.body.weight(.medium))
+                .font(.body.weight(.semibold))
                 .lineLimit(1)
-                .truncationMode(.tail)
         }
-        .frame(minWidth: 140, alignment: .leading)
     }
 
-    @ViewBuilder
-    private func scanStatusCell(for status: QuickScanStatus) -> some View {
+    private var primarySelectedFile: DroppedFileItem? {
+        guard let key = tableSelection.first ?? viewModel.selectedFilePathKeys.first else { return nil }
+        return viewModel.droppedFiles.first(where: { $0.pathKey == key })
+    }
+
+    private var timelineBars: [TimelineBar] {
+        guard let file = primarySelectedFile else {
+            return []
+        }
+
+        let segments = viewModel.highlightPreviewSegmentsByPath[file.pathKey] ?? []
+        guard !segments.isEmpty else {
+            return []
+        }
+
+        let durationFromStats = file.quickStats?.durationSeconds ?? 0
+        let maxSegmentEnd = Double(max(segments.map(\.endSecond).max() ?? 1, 1))
+        // Use full clip duration when available so bars stay accurate for long videos.
+        let timelineDuration = max(durationFromStats, maxSegmentEnd, 1)
+
+        return segments.map { seg in
+            let startSeconds = Double(max(0, seg.startSecond))
+            let endSeconds = Double(max(seg.endSecond, seg.startSecond))
+            let clampedStart = min(startSeconds, timelineDuration)
+            let clampedEnd = min(endSeconds + 1.0, timelineDuration)
+            let widthSeconds = max(0.5, clampedEnd - clampedStart)
+
+            let start = CGFloat(clampedStart / timelineDuration)
+            let width = CGFloat(widthSeconds / timelineDuration)
+            return TimelineBar(
+                segment: seg,
+                startRatio: start,
+                widthRatio: min(max(width, 0.002), 1.0)
+            )
+        }
+    }
+
+    private var highlightStripTitle: String {
+        isHighlightAnalysisInProgress ? "Analyzing Video" : "Detected Interesting Parts"
+    }
+
+    private var isHighlightAnalysisInProgress: Bool {
+        guard let file = primarySelectedFile else { return false }
+        if case .pending = file.quickScanStatus { return true }
+        if case .scanning = file.quickScanStatus { return true }
+        if case .done = file.quickScanStatus {
+            return viewModel.highlightPreviewSegmentsByPath[file.pathKey] == nil
+        }
+        return false
+    }
+
+    private func refreshPreviewPlayerIfNeeded() {
+        guard let file = primarySelectedFile else {
+            previewPathKey = nil
+            previewPlayer?.pause()
+            previewPlayer = nil
+            return
+        }
+
+        if previewPathKey == file.pathKey {
+            return
+        }
+
+        previewPathKey = file.pathKey
+        previewPlayer?.pause()
+        previewPlayer = AVPlayer(url: file.url)
+    }
+
+    private func refreshSelectedContextIfNeeded() {
+        refreshPreviewPlayerIfNeeded()
+        guard let file = primarySelectedFile else { return }
+        viewModel.requestHighlightPreview(for: file.pathKey)
+        if let peakSecond = file.quickStats?.peakCombinedGSecond {
+            viewModel.requestThumbnail(for: file.pathKey, preferredSecond: peakSecond)
+        } else {
+            viewModel.requestThumbnail(for: file.pathKey, preferredSecond: nil)
+        }
+        selectedHighlightSegmentIndex = nil
+    }
+
+    private func chooseFiles() {
+        let panel = NSOpenPanel()
+        panel.canChooseFiles = true
+        panel.canChooseDirectories = true
+        panel.allowsMultipleSelection = true
+        panel.canCreateDirectories = false
+        panel.allowedContentTypes = [.mpeg4Movie]
+
+        guard panel.runModal() == .OK else { return }
+        viewModel.addDroppedURLs(panel.urls)
+    }
+
+    private func scanStatusColor(_ status: QuickScanStatus) -> Color {
         switch status {
         case .pending:
-            Text("Queued")
-                .foregroundStyle(.secondary)
+            return .secondary
         case .scanning:
-            HStack(spacing: 6) {
-                ProgressView()
-                    .controlSize(.small)
-                Text("Scanning")
+            return .secondary
+        case .done:
+            return .secondary
+        case .failed:
+            return .red
+        }
+    }
+
+    private func seekPreview(to second: Int) {
+        guard let previewPlayer else { return }
+        let time = CMTime(seconds: Double(max(0, second)), preferredTimescale: 600)
+        previewPlayer.seek(to: time, toleranceBefore: .zero, toleranceAfter: .zero)
+    }
+
+    private var exportProgressModal: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            Text(viewModel.isProcessing ? "Exporting" : (viewModel.completionSummary?.title ?? "Export"))
+                .font(.title3.weight(.semibold))
+
+            if let activeFileName = viewModel.activeFileName {
+                Text("Current: \(activeFileName)")
+                    .font(.subheadline)
                     .foregroundStyle(.secondary)
             }
-        case .done:
-            Text("Ready")
+
+            ProgressView(value: viewModel.progress)
+            Text(viewModel.statusMessage)
+                .font(.subheadline)
                 .foregroundStyle(.secondary)
-        case .failed:
-            Text("Failed")
-                .foregroundStyle(.red)
-        }
-    }
 
-    private var sortedDroppedFiles: [DroppedFileItem] {
-        var files = viewModel.droppedFiles
-        if !sortOrder.isEmpty {
-            files.sort(using: sortOrder)
-        }
-        return files
-    }
-
-    private var progressSection: some View {
-        GroupBox("3. Status") {
-            VStack(alignment: .leading, spacing: 6) {
-                if let activeFileName = viewModel.activeFileName {
-                    Text("Current: \(activeFileName)")
-                        .font(.subheadline)
-                        .foregroundStyle(.secondary)
+            HStack {
+                if !viewModel.isProcessing,
+                   let summary = viewModel.completionSummary,
+                   !summary.outputURLs.isEmpty {
+                    Button("Show in Finder") {
+                        viewModel.revealInFinder(urls: summary.outputURLs)
+                    }
                 }
 
-                ProgressView(value: viewModel.progress)
-                Text(viewModel.statusMessage)
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
+                Spacer()
+
+                Button("OK") {
+                    isExportModalPresented = false
+                    viewModel.dismissCompletionAlert()
+                }
+                .keyboardShortcut(.defaultAction)
+                .disabled(viewModel.isProcessing)
             }
         }
+        .padding(20)
+        .frame(minWidth: 460)
+        .interactiveDismissDisabled(viewModel.isProcessing)
     }
+}
 
+private struct TimelineBar {
+    let segment: PlannedSegment
+    let startRatio: CGFloat
+    let widthRatio: CGFloat
 }
 
 struct ContentView_Previews: PreviewProvider {

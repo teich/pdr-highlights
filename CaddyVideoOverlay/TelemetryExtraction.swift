@@ -32,6 +32,7 @@ struct QuickTelemetryStats: Sendable {
     let maxSpeedMPH: Double
     let maxRPM: Double
     let maxCombinedG: Double
+    let peakCombinedGSecond: Double?
     let wotSeconds: Double
     let durationSeconds: Double?
     let fileSizeBytes: UInt64
@@ -244,10 +245,14 @@ struct BasicTelemetryExtractionService: TelemetryExtractionService {
 
             let maxSpeedMps = overlaySamplesByDecisecond.values.map(\.speedMps).max() ?? 0
             let maxRPM = overlaySamplesByDecisecond.values.map(\.rpm).max() ?? 0
-            let maxCombinedG = overlaySamplesByDecisecond.values.reduce(into: 0.0) { acc, sample in
+            var peakCombinedGTick: Int?
+            let maxCombinedG = overlaySamplesByDecisecond.reduce(into: 0.0) { acc, pair in
+                let tick = pair.key
+                let sample = pair.value
                 let g = hypot(sample.latG, sample.lonG)
                 if g > acc {
                     acc = g
+                    peakCombinedGTick = tick
                 }
             }
             let wotTicks = overlaySamplesByDecisecond.values.reduce(into: 0) { acc, sample in
@@ -260,6 +265,7 @@ struct BasicTelemetryExtractionService: TelemetryExtractionService {
                 maxSpeedMPH: max(0, maxSpeedMps * 2.2369362921),
                 maxRPM: max(0, maxRPM),
                 maxCombinedG: max(0, maxCombinedG),
+                peakCombinedGSecond: peakCombinedGTick.map { Double($0) / 10.0 },
                 wotSeconds: Double(wotTicks) / 10.0,
                 durationSeconds: durationSeconds,
                 fileSizeBytes: fileSizeBytes

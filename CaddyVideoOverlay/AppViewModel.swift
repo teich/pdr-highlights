@@ -19,12 +19,19 @@ final class AppViewModel: ObservableObject {
     @Published var selectedFilePathKeys: Set<String> = []
     @Published var completionSummary: ProcessingCompletionSummary?
     @Published var isCompletionAlertPresented = false
+    @Published private(set) var highlightPreviewSegmentsByPath: [String: [PlannedSegment]] = [:]
+    @Published private(set) var thumbnailByPath: [String: NSImage] = [:]
 
     private let telemetryExtractor: TelemetryExtractionService = BasicTelemetryExtractionService()
     private let maxConcurrentQuickScans = 2
+    private let maxConcurrentHighlightPreviews = 1
     private var activeQuickScans = 0
+    private var activeHighlightPreviews = 0
     private var pendingQuickScanPaths: [String] = []
+    private var pendingHighlightPreviewPaths: [String] = []
     private var quickScanTasksByPath: [String: Task<Void, Never>] = [:]
+    private var highlightPreviewTasksByPath: [String: Task<Void, Never>] = [:]
+    private var thumbnailTasksByPath: [String: Task<Void, Never>] = [:]
     private static let durationFormatter: DateComponentsFormatter = {
         let formatter = DateComponentsFormatter()
         formatter.allowedUnits = [.hour, .minute, .second]
@@ -53,8 +60,38 @@ final class AppViewModel: ObservableObject {
             .map(\.url)
     }
 
+    var processedFiles: [DroppedFileItem] {
+        droppedFiles.filter {
+            if case .done = $0.quickScanStatus {
+                return true
+            }
+            if case .failed = $0.quickScanStatus {
+                return true
+            }
+            return false
+        }
+    }
+
+    var processingFiles: [DroppedFileItem] {
+        droppedFiles.filter {
+            if case .scanning = $0.quickScanStatus {
+                return true
+            }
+            return false
+        }
+    }
+
+    var pendingFiles: [DroppedFileItem] {
+        droppedFiles.filter {
+            if case .pending = $0.quickScanStatus {
+                return true
+            }
+            return false
+        }
+    }
+
     var goButtonTitle: String {
-        isProcessing ? "Working…" : "Go"
+        isProcessing ? "Exporting…" : "Export"
     }
 
     var planOutputSummary: String {
@@ -179,6 +216,42 @@ final class AppViewModel: ObservableObject {
         completionSummary = nil
     }
 
+    func requestHighlightPreview(for pathKey: String) {
+        guard highlightPreviewSegmentsByPath[pathKey] == nil else { return }
+        enqueueHighlightPreview(for: pathKey)
+    }
+
+    func invalidateHighlightPreviewCache() {
+        for task in highlightPreviewTasksByPath.values {
+            task.cancel()
+        }
+        pendingHighlightPreviewPaths.removeAll()
+        activeHighlightPreviews = 0
+        highlightPreviewTasksByPath.removeAll()
+        highlightPreviewSegmentsByPath.removeAll()
+    }
+
+    func requestThumbnail(for pathKey: String, preferredSecond: Double?) {
+        guard thumbnailByPath[pathKey] == nil else { return }
+        guard thumbnailTasksByPath[pathKey] == nil else { return }
+        guard let file = droppedFiles.first(where: { $0.pathKey == pathKey }) else { return }
+        guard case .done = file.quickScanStatus else { return }
+
+        let fallbackSecond = file.quickStats?.durationSeconds.map { max(0, $0 * 0.25) } ?? 0
+        let second = max(0, preferredSecond ?? fallbackSecond)
+        let url = file.url
+
+        let task = Task.detached(priority: .utility) {
+            let imageData = Self.renderThumbnailData(for: url, preferredSecond: second)
+            await MainActor.run {
+                self.thumbnailTasksByPath[pathKey] = nil
+                guard let imageData, let image = NSImage(data: imageData) else { return }
+                self.thumbnailByPath[pathKey] = image
+            }
+        }
+        thumbnailTasksByPath[pathKey] = task
+    }
+
     func revealInFinder(urls: [URL]) {
         guard !urls.isEmpty else { return }
         NSWorkspace.shared.activateFileViewerSelecting(urls)
@@ -189,11 +262,23 @@ final class AppViewModel: ObservableObject {
         for task in quickScanTasksByPath.values {
             task.cancel()
         }
+        for task in highlightPreviewTasksByPath.values {
+            task.cancel()
+        }
+        for task in thumbnailTasksByPath.values {
+            task.cancel()
+        }
         quickScanTasksByPath.removeAll()
+        highlightPreviewTasksByPath.removeAll()
+        thumbnailTasksByPath.removeAll()
         pendingQuickScanPaths.removeAll()
+        pendingHighlightPreviewPaths.removeAll()
         activeQuickScans = 0
+        activeHighlightPreviews = 0
         droppedFiles.removeAll()
         selectedFilePathKeys.removeAll()
+        highlightPreviewSegmentsByPath.removeAll()
+        thumbnailByPath.removeAll()
         progress = 0
         activeFileName = nil
         highlightSegmentLines = []
@@ -261,6 +346,8 @@ final class AppViewModel: ObservableObject {
         switch result {
         case let .success(stats):
             setQuickScanStatus(for: pathKey, status: .done(stats))
+            requestThumbnail(for: pathKey, preferredSecond: stats.peakCombinedGSecond)
+            enqueueHighlightPreview(for: pathKey)
         case let .failure(error):
             setQuickScanStatus(for: pathKey, status: .failed(error.localizedDescription))
         }
@@ -296,6 +383,18 @@ final class AppViewModel: ObservableObject {
         }
 
         selectedFilePathKeys = selectedFilePathKeys.intersection(Set(droppedFiles.map(\.pathKey)))
+        let validPathKeys = Set(droppedFiles.map(\.pathKey))
+        for (pathKey, task) in highlightPreviewTasksByPath where !validPathKeys.contains(pathKey) {
+            task.cancel()
+        }
+        for (pathKey, task) in thumbnailTasksByPath where !validPathKeys.contains(pathKey) {
+            task.cancel()
+        }
+        highlightPreviewSegmentsByPath = highlightPreviewSegmentsByPath.filter { validPathKeys.contains($0.key) }
+        highlightPreviewTasksByPath = highlightPreviewTasksByPath.filter { validPathKeys.contains($0.key) }
+        pendingHighlightPreviewPaths = pendingHighlightPreviewPaths.filter { validPathKeys.contains($0) }
+        thumbnailByPath = thumbnailByPath.filter { validPathKeys.contains($0.key) }
+        thumbnailTasksByPath = thumbnailTasksByPath.filter { validPathKeys.contains($0.key) }
         let selectedCount = selectedFileCount
 
         if pendingCount > 0 {
@@ -1252,11 +1351,85 @@ final class AppViewModel: ObservableObject {
         }
         return output
     }
+
+    private func enqueueHighlightPreview(for pathKey: String) {
+        guard highlightPreviewSegmentsByPath[pathKey] == nil else { return }
+        guard highlightPreviewTasksByPath[pathKey] == nil else { return }
+        guard !pendingHighlightPreviewPaths.contains(pathKey) else { return }
+        guard let file = droppedFiles.first(where: { $0.pathKey == pathKey }) else { return }
+        guard case .done = file.quickScanStatus else { return }
+
+        pendingHighlightPreviewPaths.append(pathKey)
+        launchQueuedHighlightPreviewsIfPossible()
+    }
+
+    private func launchQueuedHighlightPreviewsIfPossible() {
+        while activeHighlightPreviews < maxConcurrentHighlightPreviews, !pendingHighlightPreviewPaths.isEmpty {
+            let pathKey = pendingHighlightPreviewPaths.removeFirst()
+            guard highlightPreviewSegmentsByPath[pathKey] == nil else { continue }
+            guard let file = droppedFiles.first(where: { $0.pathKey == pathKey }) else { continue }
+            guard case .done = file.quickScanStatus else { continue }
+
+            activeHighlightPreviews += 1
+            let extractor = telemetryExtractor
+            let selectedFilter = selectedHighlightFilterMode
+            let task = Task.detached(priority: .utility) { [url = file.url] in
+                do {
+                    let session = try await extractor.extract(from: url, filterMode: selectedFilter)
+                    await MainActor.run {
+                        self.highlightPreviewSegmentsByPath[pathKey] = session.highlightSegments
+                        self.handleHighlightPreviewFinished(for: pathKey)
+                    }
+                } catch {
+                    await MainActor.run {
+                        self.handleHighlightPreviewFinished(for: pathKey)
+                    }
+                }
+            }
+            highlightPreviewTasksByPath[pathKey] = task
+        }
+    }
+
+    private func handleHighlightPreviewFinished(for pathKey: String) {
+        highlightPreviewTasksByPath[pathKey] = nil
+        activeHighlightPreviews = max(0, activeHighlightPreviews - 1)
+        launchQueuedHighlightPreviewsIfPossible()
+    }
+
+    private nonisolated static func renderThumbnailData(for url: URL, preferredSecond: Double) -> Data? {
+        autoreleasepool {
+            let asset = AVURLAsset(url: url)
+            let generator = AVAssetImageGenerator(asset: asset)
+            generator.appliesPreferredTrackTransform = true
+            generator.maximumSize = CGSize(width: 320, height: 180)
+
+            let requested = CMTime(seconds: max(0, preferredSecond), preferredTimescale: 600)
+            var actual = CMTime.zero
+            var cgImage: CGImage?
+
+            if let image = try? generator.copyCGImage(at: requested, actualTime: &actual) {
+                cgImage = image
+            } else if let image = try? generator.copyCGImage(at: .zero, actualTime: &actual) {
+                cgImage = image
+            }
+
+            guard let cgImage else { return nil }
+            let rep = NSBitmapImageRep(cgImage: cgImage)
+            return rep.representation(using: .jpeg, properties: [.compressionFactor: 0.85])
+        }
+    }
 }
 
 struct DroppedFileItem: Identifiable {
     let url: URL
     var quickScanStatus: QuickScanStatus
+    private static let durationFormatter: DateComponentsFormatter = {
+        let formatter = DateComponentsFormatter()
+        formatter.allowedUnits = [.hour, .minute, .second]
+        formatter.unitsStyle = .positional
+        formatter.zeroFormattingBehavior = [.pad]
+        return formatter
+    }()
 
     init(url: URL, quickScanStatus: QuickScanStatus = .pending) {
         self.url = url
@@ -1266,6 +1439,11 @@ struct DroppedFileItem: Identifiable {
     var id: String { pathKey }
     var pathKey: String { url.standardizedFileURL.path }
     var fileName: String { url.lastPathComponent }
+    var durationLabel: String {
+        guard let seconds = quickStats?.durationSeconds else { return "Duration pending" }
+        let formatted = Self.durationFormatter.string(from: seconds) ?? "\(Int(seconds))s"
+        return "\(formatted) total"
+    }
     var maxSpeedMPHValue: Double { quickStats?.maxSpeedMPH ?? -1 }
     var maxRPMValue: Double { quickStats?.maxRPM ?? -1 }
     var maxCombinedGValue: Double { quickStats?.maxCombinedG ?? -1 }
@@ -1287,6 +1465,21 @@ struct DroppedFileItem: Identifiable {
         case .failed:
             return "Failed"
         }
+    }
+    var quickStatsSummary: String {
+        guard let stats = quickStats else {
+            if case .failed = quickScanStatus {
+                return "Stats unavailable"
+            }
+            return "Stats pending"
+        }
+        return String(
+            format: "%.0f mph  |  %.0f rpm  |  WOT %.1fs  |  G %.2f",
+            stats.maxSpeedMPH,
+            stats.maxRPM,
+            stats.wotSeconds,
+            stats.maxCombinedG
+        )
     }
 }
 
