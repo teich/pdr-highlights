@@ -679,7 +679,7 @@ final class AppViewModel: ObservableObject {
             ),
             mapped.sampleSourceIndex >= 0,
             mapped.sampleSourceIndex < sampleSources.count,
-            let sample = Self.sampleAtSourceSeconds(
+            let sample = Self.renderSampleAtSourceSeconds(
                 mapped.sourceSeconds,
                 from: sampleSources[mapped.sampleSourceIndex]
             )
@@ -713,17 +713,18 @@ final class AppViewModel: ObservableObject {
         return nil
     }
 
-    private nonisolated static func sampleAtSourceSeconds(
+    private nonisolated static func renderSampleAtSourceSeconds(
         _ sourceSeconds: Double,
         from samplesByDecisecond: [Int: OverlayTelemetrySample]
-    ) -> OverlayTelemetrySample? {
+    ) -> OverlayRenderSample? {
         let scaled = max(0, sourceSeconds * 10.0)
         let lowerTick = Int(floor(scaled))
         let upperTick = lowerTick + 1
         let t = scaled - Double(lowerTick)
 
+        let current: OverlayTelemetrySample
         if let lower = samplesByDecisecond[lowerTick], let upper = samplesByDecisecond[upperTick] {
-            return OverlayTelemetrySample(
+            current = OverlayTelemetrySample(
                 speedMps: lower.speedMps + (upper.speedMps - lower.speedMps) * t,
                 throttle: lower.throttle + (upper.throttle - lower.throttle) * t,
                 brake: lower.brake + (upper.brake - lower.brake) * t,
@@ -732,18 +733,53 @@ final class AppViewModel: ObservableObject {
                 lonG: lower.lonG + (upper.lonG - lower.lonG) * t,
                 steeringDeg: lower.steeringDeg + (upper.steeringDeg - lower.steeringDeg) * t
             )
+        } else if let lower = samplesByDecisecond[lowerTick] {
+            current = lower
+        } else if let upper = samplesByDecisecond[upperTick] {
+            current = upper
+        } else {
+            return nil
         }
-        if let lower = samplesByDecisecond[lowerTick] { return lower }
-        if let upper = samplesByDecisecond[upperTick] { return upper }
-        return nil
+
+        let historyWindowTicks = 15 // ~1.5 s at 10 Hz (3x longer trail).
+        let historyStartTick = max(0, lowerTick - historyWindowTicks)
+        var historyPoints: [GForcePoint] = []
+        for tick in historyStartTick...lowerTick {
+            if let sample = samplesByDecisecond[tick] {
+                historyPoints.append(GForcePoint(latG: sample.latG, lonG: sample.lonG))
+            }
+        }
+
+        let currentPoint = GForcePoint(latG: current.latG, lonG: current.lonG)
+        historyPoints.append(currentPoint)
+
+        let currentTotalG = hypot(current.latG, current.lonG)
+        let holdWindowTicks = 5 // ~500 ms at 10 Hz.
+        let holdStartTick = max(0, lowerTick - holdWindowTicks)
+        var heldPeakG = currentTotalG
+        if holdStartTick <= lowerTick {
+            for tick in holdStartTick...lowerTick {
+                if let sample = samplesByDecisecond[tick] {
+                    heldPeakG = max(heldPeakG, hypot(sample.latG, sample.lonG))
+                }
+            }
+        }
+
+        return OverlayRenderSample(
+            telemetry: current,
+            gHistory: historyPoints,
+            currentTotalG: currentTotalG,
+            heldPeakG: heldPeakG
+        )
     }
 
-    private nonisolated static func renderOverlayImage(sample: OverlayTelemetrySample, extent: CGRect) -> CIImage? {
-        let mph = max(0, sample.speedMps * 2.2369362921)
-        let rpm = max(0, sample.rpm)
+    private nonisolated static func renderOverlayImage(sample: OverlayRenderSample, extent: CGRect) -> CIImage? {
+        let telemetry = sample.telemetry
+        let mph = max(0, telemetry.speedMps * 2.2369362921)
+        let rpm = max(0, telemetry.rpm)
         let maxRPM = 7000.0
         let rpmRatio = min(1, rpm / maxRPM)
-        let steeringDeg = min(540, max(-540, sample.steeringDeg))
+        let steeringDeg = min(540, max(-540, telemetry.steeringDeg))
 
         let uiLeft: CGFloat = 26
         let uiRight: CGFloat = extent.width - 26
@@ -767,7 +803,7 @@ final class AppViewModel: ObservableObject {
             hud = brkBg.composited(over: hud)
             hud = thrBg.composited(over: hud)
 
-            let brkLevel = sample.brake * 5.0
+            let brkLevel = telemetry.brake * 5.0
             if brkLevel > Double(i) {
                 let alpha = CGFloat(min(1.0, brkLevel - Double(i)))
                 let fill = CIImage(color: CIColor(red: 0.95, green: 0.18, blue: 0.12, alpha: alpha))
@@ -775,7 +811,7 @@ final class AppViewModel: ObservableObject {
                 hud = fill.composited(over: hud)
             }
 
-            let thrLevel = sample.throttle * 5.0
+            let thrLevel = telemetry.throttle * 5.0
             if thrLevel > Double(i) {
                 let alpha = CGFloat(min(1.0, thrLevel - Double(i)))
                 let fill = CIImage(color: CIColor(red: 0.12, green: 0.85, blue: 0.25, alpha: alpha))
@@ -818,27 +854,59 @@ final class AppViewModel: ObservableObject {
 
         // Left G-force XY circle.
         let gPanel = CGRect(x: uiLeft, y: bottomY + 14, width: 190, height: 190)
-        let gBg = CIImage(color: CIColor(red: 0, green: 0, blue: 0, alpha: 0.40)).cropped(to: gPanel)
-        hud = gBg.composited(over: hud)
-        if let gTitle = attributedImage(
-            text: "G FORCE",
-            font: NSFont.monospacedSystemFont(ofSize: 20, weight: .semibold),
-            color: .white,
-            alignment: .left
+        let gDialSize = CGSize(width: 170, height: 128)
+        let gDialOrigin = CGPoint(x: gPanel.minX + 10, y: gPanel.minY + 56)
+        let gDialCenter = CGPoint(
+            x: gDialOrigin.x + gDialSize.width * 0.5,
+            y: gDialOrigin.y + gDialSize.height * 0.54
+        )
+        let gDialRadius = min(gDialSize.width, gDialSize.height) * 0.36
+        if let gDial = renderGForceDial(
+            latG: telemetry.latG,
+            lonG: telemetry.lonG,
+            history: sample.gHistory,
+            size: gDialSize
         ) {
-            hud = gTitle.transformed(by: CGAffineTransform(translationX: gPanel.minX + 10, y: gPanel.maxY - 34)).composited(over: hud)
-        }
-        if let gDial = renderGForceDial(latG: sample.latG, lonG: sample.lonG, size: CGSize(width: 170, height: 128)) {
-            let gImage = gDial.transformed(by: CGAffineTransform(translationX: gPanel.minX + 10, y: gPanel.minY + 36))
+            let gImage = gDial.transformed(by: CGAffineTransform(translationX: gDialOrigin.x, y: gDialOrigin.y))
             hud = gImage.composited(over: hud)
         }
-        if let gValues = attributedImage(
-            text: String(format: "LAT %+0.2f  LON %+0.2f", sample.latG, sample.lonG),
-            font: NSFont.monospacedDigitSystemFont(ofSize: 17, weight: .medium),
-            color: NSColor.white.withAlphaComponent(0.92),
-            alignment: .left
+
+        let rightG = max(0, telemetry.latG)
+        let leftG = max(0, -telemetry.latG)
+        let downG = max(0, telemetry.lonG)
+        let upG = max(0, -telemetry.lonG)
+        // Keep cardinal labels outside the dial boundary.
+        let cardinalOffset = gDialRadius + 14
+        // Nudge labels down so E/W align visually with the dial center.
+        let cardinalYOffset: CGFloat = -6
+        let cardinalFont = NSFont.monospacedDigitSystemFont(ofSize: 13, weight: .semibold)
+        let cardinalValues: [(CGPoint, Double)] = [
+            (CGPoint(x: gDialCenter.x, y: gDialCenter.y + cardinalOffset + cardinalYOffset), upG),
+            (CGPoint(x: gDialCenter.x + cardinalOffset, y: gDialCenter.y + cardinalYOffset), rightG),
+            (CGPoint(x: gDialCenter.x, y: gDialCenter.y - cardinalOffset + cardinalYOffset), downG),
+            (CGPoint(x: gDialCenter.x - cardinalOffset, y: gDialCenter.y + cardinalYOffset), leftG)
+        ]
+        for (center, value) in cardinalValues {
+            if let cardinal = attributedImage(
+                text: String(format: "%0.1f", value),
+                font: cardinalFont,
+                color: gForceColor(for: value, alpha: 0.90),
+                alignment: .center
+            ) {
+                let x = center.x - cardinal.extent.width / 2
+                let y = center.y - cardinal.extent.height / 2
+                hud = cardinal.transformed(by: CGAffineTransform(translationX: x, y: y)).composited(over: hud)
+            }
+        }
+
+        if let gTotal = attributedImage(
+            text: String(format: "%0.2f G", sample.heldPeakG),
+            font: NSFont.monospacedDigitSystemFont(ofSize: 30, weight: .semibold),
+            color: gForceColor(for: sample.heldPeakG, alpha: 0.95),
+            alignment: .center
         ) {
-            hud = gValues.transformed(by: CGAffineTransform(translationX: gPanel.minX + 10, y: gPanel.minY + 10)).composited(over: hud)
+            let x = gPanel.midX - (gTotal.extent.width / 2)
+            hud = gTotal.transformed(by: CGAffineTransform(translationX: x, y: gPanel.minY + 8)).composited(over: hud)
         }
 
         // Right steering block.
@@ -937,6 +1005,16 @@ final class AppViewModel: ObservableObject {
         return filter.outputImage
     }
 
+    private nonisolated static func gForceColor(for gValue: Double, alpha: CGFloat) -> NSColor {
+        if gValue > 0.9 {
+            return NSColor(red: 0.96, green: 0.24, blue: 0.18, alpha: alpha)
+        }
+        if gValue > 0.75 {
+            return NSColor(red: 1.00, green: 0.85, blue: 0.22, alpha: alpha)
+        }
+        return NSColor.white.withAlphaComponent(alpha)
+    }
+
     private nonisolated static func radialRing(
         center: CGPoint,
         inner: CGFloat,
@@ -953,7 +1031,12 @@ final class AppViewModel: ObservableObject {
         return gradient.outputImage?.cropped(to: extent)
     }
 
-    private nonisolated static func renderGForceDial(latG: Double, lonG: Double, size: CGSize) -> CIImage? {
+    private nonisolated static func renderGForceDial(
+        latG: Double,
+        lonG: Double,
+        history: [GForcePoint],
+        size: CGSize
+    ) -> CIImage? {
         let width = Int(size.width)
         let height = Int(size.height)
         guard width > 0, height > 0 else { return nil }
@@ -1002,9 +1085,32 @@ final class AppViewModel: ObservableObject {
         ctx.setStrokeColor(CGColor(red: 1, green: 1, blue: 1, alpha: 0.22))
         ctx.strokePath()
 
-        let maxDisplayG = 1.8
+        // Dial boundary is 1.0g; values above this are clipped to the edge.
+        let maxDisplayG = 1.0
+        if history.count > 1 {
+            let bounded = history.suffix(24)
+            let count = bounded.count
+            for (index, point) in bounded.enumerated() {
+                let px = center.x + CGFloat(min(max(point.latG, -maxDisplayG), maxDisplayG) / maxDisplayG) * radius
+                // Flip longitudinal display axis so acceleration trends downward and braking upward.
+                let py = center.y - CGFloat(min(max(point.lonG, -maxDisplayG), maxDisplayG) / maxDisplayG) * radius
+                let progress = CGFloat(index + 1) / CGFloat(max(1, count))
+                let alpha = 0.08 + progress * 0.34
+                let dotRadius = 2.4 + progress * 1.6
+                let trail = CGRect(
+                    x: px - dotRadius,
+                    y: py - dotRadius,
+                    width: dotRadius * 2,
+                    height: dotRadius * 2
+                )
+                ctx.setFillColor(CGColor(red: 1.0, green: 0.84, blue: 0.2, alpha: alpha))
+                ctx.fillEllipse(in: trail)
+            }
+        }
+
         let px = center.x + CGFloat(min(max(latG, -maxDisplayG), maxDisplayG) / maxDisplayG) * radius
-        let py = center.y + CGFloat(min(max(lonG, -maxDisplayG), maxDisplayG) / maxDisplayG) * radius
+        // Flip longitudinal display axis so acceleration trends downward and braking upward.
+        let py = center.y - CGFloat(min(max(lonG, -maxDisplayG), maxDisplayG) / maxDisplayG) * radius
         let halo = CGRect(x: px - 7.0, y: py - 7.0, width: 14, height: 14)
         let dot = CGRect(x: px - 3.8, y: py - 3.8, width: 7.6, height: 7.6)
 
@@ -1238,6 +1344,18 @@ private struct HighlightTimelineSegment {
 private struct MappedSourcePoint {
     let sourceSeconds: Double
     let sampleSourceIndex: Int
+}
+
+private struct GForcePoint {
+    let latG: Double
+    let lonG: Double
+}
+
+private struct OverlayRenderSample {
+    let telemetry: OverlayTelemetrySample
+    let gHistory: [GForcePoint]
+    let currentTotalG: Double
+    let heldPeakG: Double
 }
 
 private struct HighlightsReelInput {
