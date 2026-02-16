@@ -36,13 +36,16 @@ extension BasicTelemetryExtractionService {
 
         var prevThrottle = 0.0
         var prevBrake = 0.0
+        var prevSpeed = buckets.first?.speedMaxMps ?? 0.0
 
         for index in buckets.indices {
             let b = buckets[index]
             let g = gValues[index]
             let controlsDelta = abs(b.throttleMax - prevThrottle) + abs(b.brakeMax - prevBrake)
+            let speedDelta = max(0.0, b.speedMaxMps - prevSpeed)
             prevThrottle = b.throttleMax
             prevBrake = b.brakeMax
+            prevSpeed = b.speedMaxMps
 
             var score =
                 2.8 * max(0.0, g - gBase) +
@@ -50,6 +53,13 @@ extension BasicTelemetryExtractionService {
                 1.2 * b.brakeMax +
                 0.8 * max(0.0, b.throttleMax - tBase) +
                 0.8 * max(0.0, b.rpmMax - rpmBase) / max(1.0, rpmBase)
+
+            // Explicitly boost clean power pulls (high throttle, low brake, rising speed).
+            if b.throttleMax >= 0.88 && b.brakeMax <= 0.08 {
+                score += 0.9 * (b.throttleMax - 0.88)
+                score += 1.6 * max(0.0, speedDelta - 0.35)
+                score += 0.4 * max(0.0, b.rpmMax - rpmBase) / max(1.0, rpmBase)
+            }
 
             if b.throttleMax < 0.15 && b.brakeMax < 0.05 && controlsDelta < 0.03 {
                 score -= 0.35

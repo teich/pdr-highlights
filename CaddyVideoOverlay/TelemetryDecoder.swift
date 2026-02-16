@@ -22,14 +22,24 @@ extension BasicTelemetryExtractionService {
 
             var cursor = 0
             var tick = 0
+            let packetBaseMediaTicks = packet.samplePTSSeconds.map { Int64(($0 * 10_000_000.0).rounded()) }
+            let packetTimestampTicks = Int64(min(packet.timestampTicks, UInt64(Int64.max)))
+            let fastestTicks = Int64(min(fastest, UInt64(Int64.max)))
 
             while cursor < packet.payload.count {
-                let sampleTimestamp = packet.timestampTicks + UInt64(tick) * fastest
+                let tickOffset = Int64(tick) * fastestTicks
+                let rawSampleTimestamp = UInt64(max(Int64(0), packetTimestampTicks + tickOffset))
+                let mappedSampleTimestamp: UInt64
+                if let packetBaseMediaTicks {
+                    mappedSampleTimestamp = UInt64(max(Int64(0), packetBaseMediaTicks + tickOffset))
+                } else {
+                    mappedSampleTimestamp = rawSampleTimestamp
+                }
                 var consumedAny = false
 
                 for rateDef in metadata.adcr.rateDefinitions {
                     guard rateDef.intervalTicks > 0 else { continue }
-                    if sampleTimestamp % rateDef.intervalTicks != 0 { continue }
+                    if rawSampleTimestamp % rateDef.intervalTicks != 0 { continue }
 
                     for channelDef in rateDef.channels {
                         guard let raw = readRawPayloadValue(from: packet.payload, at: &cursor, rawType: channelDef.rawType) else {
@@ -47,7 +57,7 @@ extension BasicTelemetryExtractionService {
                         let calibrated = applyCalibration(channel: channel, raw: raw)
                         observations.append(
                             Observation(
-                                timestampTicks: sampleTimestamp,
+                                timestampTicks: mappedSampleTimestamp,
                                 channelID: channelDef.channelID,
                                 channelTag: channel.tag,
                                 calibratedValue: calibrated
@@ -123,6 +133,8 @@ extension BasicTelemetryExtractionService {
                 partial.latG = value / 9.80665
             } else if tag.contains("accelerometer.vehicle.y") || tag.contains("longitudinalacceleration") {
                 partial.lonG = value / 9.80665
+            } else if (tag.contains("steering") && tag.contains("angle")) || obs.channelID == 43 {
+                partial.steeringDeg = normalizeSteeringDegrees(value)
             }
 
             partialByDecisecond[decisecond] = partial
@@ -136,7 +148,7 @@ extension BasicTelemetryExtractionService {
         var output: [Int: OverlayTelemetrySample] = [:]
         output.reserveCapacity(maxTick - minTick + 1)
 
-        var current = OverlayTelemetrySample(speedMps: 0, throttle: 0, brake: 0, rpm: 0, latG: 0, lonG: 0)
+        var current = OverlayTelemetrySample(speedMps: 0, throttle: 0, brake: 0, rpm: 0, latG: 0, lonG: 0, steeringDeg: 0)
         for tick in minTick...maxTick {
             if let partial = partialByDecisecond[tick] {
                 current = current.applying(partial)
@@ -149,6 +161,13 @@ extension BasicTelemetryExtractionService {
 
     func clamp(_ value: Double, min: Double, max: Double) -> Double {
         Swift.max(min, Swift.min(max, value))
+    }
+
+    func normalizeSteeringDegrees(_ value: Double) -> Double {
+        if abs(value) <= Double.pi * 1.5 {
+            return value * 180.0 / Double.pi
+        }
+        return value
     }
 
     func applyCalibration(channel: ChannelInfo, raw: RawValue) -> Double {
@@ -219,6 +238,7 @@ enum RequiredChannelKey: String, CaseIterable {
     case engineSpeed
     case latAccel
     case lonAccel
+    case steeringAngle
 
     var aliases: [String] {
         switch self {
@@ -234,6 +254,14 @@ enum RequiredChannelKey: String, CaseIterable {
             return ["com.cosworth.channel.accelerometer.vehicle.x", "com.cosworth.channel.lateralacceleration"]
         case .lonAccel:
             return ["com.cosworth.channel.accelerometer.vehicle.y", "com.cosworth.channel.longitudinalacceleration"]
+        case .steeringAngle:
+            return [
+                "com.cosworth.channel.steeringangle",
+                "com.cosworth.channel.steerangle",
+                "com.cosworth.channel.steering.angle",
+                "com.cosworth.channel.steer.angle",
+                "com.cosworth.channel.steeringwheelangle"
+            ]
         }
     }
 }
@@ -253,6 +281,9 @@ struct ChannelResolver {
             if let resolved {
                 byKey[key] = resolved.channelID
                 lines.append("\(key.rawValue): ch#\(resolved.channelID) \(resolved.tag)")
+            } else if key == .steeringAngle, let fallback = channelsByID[43] {
+                byKey[key] = fallback.channelID
+                lines.append("\(key.rawValue): ch#\(fallback.channelID) \(fallback.tag) (fallback)")
             } else {
                 lines.append("\(key.rawValue): missing")
             }
@@ -291,6 +322,7 @@ private struct PartialOverlaySample {
     var rpm: Double?
     var latG: Double?
     var lonG: Double?
+    var steeringDeg: Double?
 }
 
 private extension OverlayTelemetrySample {
@@ -301,7 +333,8 @@ private extension OverlayTelemetrySample {
             brake: partial.brake ?? brake,
             rpm: partial.rpm ?? rpm,
             latG: partial.latG ?? latG,
-            lonG: partial.lonG ?? lonG
+            lonG: partial.lonG ?? lonG,
+            steeringDeg: partial.steeringDeg ?? steeringDeg
         )
     }
 }

@@ -24,6 +24,7 @@ struct OverlayTelemetrySample: Sendable {
     let rpm: Double
     let latG: Double
     let lonG: Double
+    let steeringDeg: Double
 }
 
 enum TelemetryExtractionError: LocalizedError, Sendable {
@@ -112,12 +113,8 @@ struct BasicTelemetryExtractionService: TelemetryExtractionService {
             maxPackets: 2500
         )
         let headerMinusPTSSeconds = estimateHeaderMinusPTSSeconds(packetRecords: preview.packetRecords)
-        let mediaTimeObservations = remapObservationsToMediaTime(
-            observations: observations,
-            headerMinusPTSSeconds: headerMinusPTSSeconds
-        )
 
-        let buckets = buildFeatureBuckets(from: mediaTimeObservations)
+        let buckets = buildFeatureBuckets(from: observations)
         let contiguousBuckets = buildContiguousBuckets(buckets: buckets)
         let scores = computeScores(buckets: contiguousBuckets.map(\.bucket))
         let highlightSegments = selectHighlightSegments(
@@ -125,7 +122,7 @@ struct BasicTelemetryExtractionService: TelemetryExtractionService {
             scores: scores
         )
         let highlightSegmentLines = renderHighlightSegmentPreview(segments: highlightSegments)
-        let overlaySamplesByDecisecond = buildOverlaySamplesByDecisecond(observations: mediaTimeObservations)
+        let overlaySamplesByDecisecond = buildOverlaySamplesByDecisecond(observations: observations)
         let timingDebugLines = renderTimingDebugPreview(
             packetRecords: preview.packetRecords,
             overlaySamplesByDecisecond: overlaySamplesByDecisecond,
@@ -193,9 +190,9 @@ struct BasicTelemetryExtractionService: TelemetryExtractionService {
             lines.append("header_minus_pts=na")
         }
         if let headerMinusPTSSeconds {
-            lines.append(String(format: "applied_media_shift=%.3f sec (media=header-%.3f)", -headerMinusPTSSeconds, headerMinusPTSSeconds))
+            lines.append(String(format: "applied_mapping=per_packet_pts (median_header_minus_pts=%.3f sec)", headerMinusPTSSeconds))
         } else {
-            lines.append("applied_media_shift=0.000 sec (no packet pts mapping)")
+            lines.append("applied_mapping=header_time_only (no packet pts mapping)")
         }
 
         if let minOverlay = overlaySamplesByDecisecond.keys.min(), let maxOverlay = overlaySamplesByDecisecond.keys.max() {
@@ -229,24 +226,4 @@ struct BasicTelemetryExtractionService: TelemetryExtractionService {
         return sorted[sorted.count / 2]
     }
 
-    func remapObservationsToMediaTime(
-        observations: [Observation],
-        headerMinusPTSSeconds: Double?
-    ) -> [Observation] {
-        guard let headerMinusPTSSeconds else { return observations }
-
-        let deltaTicks = Int64((headerMinusPTSSeconds * 10_000_000.0).rounded())
-        if deltaTicks == 0 { return observations }
-
-        return observations.map { obs in
-            let sourceTicks = Int64(min(obs.timestampTicks, UInt64(Int64.max)))
-            let mappedTicks = max(Int64(0), sourceTicks - deltaTicks)
-            return Observation(
-                timestampTicks: UInt64(mappedTicks),
-                channelID: obs.channelID,
-                channelTag: obs.channelTag,
-                calibratedValue: obs.calibratedValue
-            )
-        }
-    }
 }
