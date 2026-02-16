@@ -23,6 +23,9 @@ final class AppViewModel: ObservableObject {
     @Published private(set) var thumbnailByPath: [String: NSImage] = [:]
 
     private let telemetryExtractor: TelemetryExtractionService = BasicTelemetryExtractionService()
+    private let fileDiscoveryService = MP4DiscoveryService()
+    private let outputPathService = OutputPathService()
+    private let thumbnailService = ThumbnailService()
     private let maxConcurrentQuickScans = 2
     private let maxConcurrentHighlightPreviews = 1
     private var activeQuickScans = 0
@@ -173,7 +176,7 @@ final class AppViewModel: ObservableObject {
 
         for url in urls {
             if url.hasDirectoryPath {
-                collected.append(contentsOf: discoverMP4Files(in: url))
+                collected.append(contentsOf: fileDiscoveryService.discoverMP4Files(in: url))
             } else if url.pathExtension.caseInsensitiveCompare("mp4") == .orderedSame {
                 collected.append(url)
             }
@@ -185,7 +188,7 @@ final class AppViewModel: ObservableObject {
         }
 
         let currentByPath = Dictionary(uniqueKeysWithValues: droppedFiles.map { ($0.pathKey, $0) })
-        let deduped = dedupeByPath(collected)
+        let deduped = fileDiscoveryService.dedupeByPath(collected)
         var newlyAddedPaths: [String] = []
         var merged = currentByPath
 
@@ -250,8 +253,9 @@ final class AppViewModel: ObservableObject {
         let second = max(0, preferredSecond ?? fallbackSecond)
         let url = file.url
 
+        let thumbnailService = self.thumbnailService
         let task = Task.detached(priority: .utility) {
-            let imageData = Self.renderThumbnailData(for: url, preferredSecond: second)
+            let imageData = await thumbnailService.renderThumbnailData(for: url, preferredSecond: second)
             await MainActor.run {
                 self.thumbnailTasksByPath[pathKey] = nil
                 guard let imageData, let image = NSImage(data: imageData) else { return }
@@ -460,6 +464,7 @@ final class AppViewModel: ObservableObject {
         var successCount = 0
         var failureCount = 0
         var exportedURLs: [URL] = []
+        var usedOutputPaths: Set<String> = []
 
         for (index, input) in inputs.enumerated() {
             let sequence = index + 1
@@ -469,7 +474,13 @@ final class AppViewModel: ObservableObject {
             let fileWeight = 1.0 / total
 
             do {
-                let outputURL = try buildOutputURL(for: input, mode: .full, outputTarget: outputTarget, isSingleInput: inputs.count == 1)
+                let outputURL = try buildOutputURL(
+                    for: input,
+                    mode: .full,
+                    outputTarget: outputTarget,
+                    isSingleInput: inputs.count == 1,
+                    usedOutputPaths: &usedOutputPaths
+                )
                 try await exportFullVideo(
                     inputURL: input,
                     outputURL: outputURL,
@@ -1339,49 +1350,32 @@ final class AppViewModel: ObservableObject {
         return outputURL
     }
 
-    private func buildOutputURL(for input: URL, mode: ProcessingMode, outputTarget: OutputTarget, isSingleInput: Bool) throws -> URL {
+    private func buildOutputURL(
+        for input: URL,
+        mode: ProcessingMode,
+        outputTarget: OutputTarget,
+        isSingleInput: Bool,
+        usedOutputPaths: inout Set<String>
+    ) throws -> URL {
         let outputURL: URL
         switch outputTarget {
         case let .singleFile(fileURL):
             outputURL = fileURL
         case let .folder(folderURL):
-            outputURL = folderURL.appendingPathComponent(mode.defaultOutputName(for: input))
+            outputURL = outputPathService.uniqueOutputURL(
+                for: input,
+                mode: mode,
+                in: folderURL,
+                usedOutputPaths: &usedOutputPaths
+            )
+            return outputURL
         }
 
-        if !isSingleInput && FileManager.default.fileExists(atPath: outputURL.path) {
-            try FileManager.default.removeItem(at: outputURL)
+        // Single-file exports intentionally allow replace behavior.
+        if !isSingleInput {
+            usedOutputPaths.insert(outputURL.standardizedFileURL.path)
         }
-
         return outputURL
-    }
-
-    private func discoverMP4Files(in directory: URL) -> [URL] {
-        let enumerator = FileManager.default.enumerator(
-            at: directory,
-            includingPropertiesForKeys: nil,
-            options: [.skipsHiddenFiles]
-        )
-
-        var results: [URL] = []
-        while let next = enumerator?.nextObject() as? URL {
-            if next.pathExtension.caseInsensitiveCompare("mp4") == .orderedSame {
-                results.append(next)
-            }
-        }
-        return results
-    }
-
-    private func dedupeByPath(_ urls: [URL]) -> [URL] {
-        var seen: Set<String> = []
-        var output: [URL] = []
-
-        for url in urls {
-            let key = url.standardizedFileURL.path
-            if seen.insert(key).inserted {
-                output.append(url)
-            }
-        }
-        return output
     }
 
     private func cancelWork(for pathKey: String) {
@@ -1453,28 +1447,6 @@ final class AppViewModel: ObservableObject {
         launchQueuedHighlightPreviewsIfPossible()
     }
 
-    private nonisolated static func renderThumbnailData(for url: URL, preferredSecond: Double) -> Data? {
-        autoreleasepool {
-            let asset = AVURLAsset(url: url)
-            let generator = AVAssetImageGenerator(asset: asset)
-            generator.appliesPreferredTrackTransform = true
-            generator.maximumSize = CGSize(width: 320, height: 180)
-
-            let requested = CMTime(seconds: max(0, preferredSecond), preferredTimescale: 600)
-            var actual = CMTime.zero
-            var cgImage: CGImage?
-
-            if let image = try? generator.copyCGImage(at: requested, actualTime: &actual) {
-                cgImage = image
-            } else if let image = try? generator.copyCGImage(at: .zero, actualTime: &actual) {
-                cgImage = image
-            }
-
-            guard let cgImage else { return nil }
-            let rep = NSBitmapImageRep(cgImage: cgImage)
-            return rep.representation(using: .jpeg, properties: [.compressionFactor: 0.85])
-        }
-    }
 }
 
 struct DroppedFileItem: Identifiable {
