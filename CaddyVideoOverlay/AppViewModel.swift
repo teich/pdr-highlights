@@ -211,6 +211,15 @@ final class AppViewModel: ObservableObject {
         updateReadyStatus()
     }
 
+    func toggleSelectedFilePathKey(_ pathKey: String) {
+        if selectedFilePathKeys.contains(pathKey) {
+            selectedFilePathKeys.remove(pathKey)
+        } else {
+            selectedFilePathKeys.insert(pathKey)
+        }
+        updateReadyStatus()
+    }
+
     func dismissCompletionAlert() {
         isCompletionAlertPresented = false
         completionSummary = nil
@@ -255,6 +264,29 @@ final class AppViewModel: ObservableObject {
     func revealInFinder(urls: [URL]) {
         guard !urls.isEmpty else { return }
         NSWorkspace.shared.activateFileViewerSelecting(urls)
+    }
+
+    func revealInputFile(pathKey: String) {
+        guard let file = droppedFiles.first(where: { $0.pathKey == pathKey }) else { return }
+        revealInFinder(urls: [file.url])
+    }
+
+    func removeFile(pathKey: String) {
+        guard !isProcessing else { return }
+        cancelWork(for: pathKey)
+        droppedFiles.removeAll { $0.pathKey == pathKey }
+        selectedFilePathKeys.remove(pathKey)
+        updateReadyStatus()
+    }
+
+    func reanalyzeFile(pathKey: String) {
+        guard !isProcessing else { return }
+        guard let index = droppedFiles.firstIndex(where: { $0.pathKey == pathKey }) else { return }
+
+        cancelWork(for: pathKey)
+        droppedFiles[index].quickScanStatus = .pending
+        enqueueQuickScans(for: [pathKey])
+        updateReadyStatus()
     }
 
     func clearFiles() {
@@ -1350,6 +1382,31 @@ final class AppViewModel: ObservableObject {
             }
         }
         return output
+    }
+
+    private func cancelWork(for pathKey: String) {
+        if let task = quickScanTasksByPath[pathKey] {
+            task.cancel()
+            quickScanTasksByPath[pathKey] = nil
+            activeQuickScans = max(0, activeQuickScans - 1)
+        }
+        if let task = highlightPreviewTasksByPath[pathKey] {
+            task.cancel()
+            highlightPreviewTasksByPath[pathKey] = nil
+            activeHighlightPreviews = max(0, activeHighlightPreviews - 1)
+        }
+        if let task = thumbnailTasksByPath[pathKey] {
+            task.cancel()
+            thumbnailTasksByPath[pathKey] = nil
+        }
+
+        pendingQuickScanPaths.removeAll { $0 == pathKey }
+        pendingHighlightPreviewPaths.removeAll { $0 == pathKey }
+        highlightPreviewSegmentsByPath[pathKey] = nil
+        thumbnailByPath[pathKey] = nil
+
+        launchQueuedQuickScansIfPossible()
+        launchQueuedHighlightPreviewsIfPossible()
     }
 
     private func enqueueHighlightPreview(for pathKey: String) {

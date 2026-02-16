@@ -9,6 +9,7 @@ struct ContentView: View {
     @State private var previewPathKey: String?
     @State private var selectedHighlightSegmentIndex: Int?
     @State private var isExportModalPresented = false
+    @State private var hoveredPathKey: String?
 
     var body: some View {
         NavigationSplitView {
@@ -19,17 +20,12 @@ struct ContentView: View {
         .navigationSplitViewStyle(.balanced)
         .frame(minWidth: 980, minHeight: 620)
         .onAppear {
-            tableSelection = viewModel.selectedFilePathKeys
-            refreshSelectedContextIfNeeded()
-        }
-        .onChange(of: tableSelection) { _, newSelection in
-            viewModel.setSelectedFilePathKeys(newSelection)
-            refreshSelectedContextIfNeeded()
-        }
-        .onChange(of: viewModel.selectedFilePathKeys) { _, newSelection in
-            if newSelection != tableSelection {
-                tableSelection = newSelection
+            if let first = viewModel.droppedFiles.first {
+                tableSelection = [first.pathKey]
             }
+            refreshSelectedContextIfNeeded()
+        }
+        .onChange(of: tableSelection) { _, _ in
             refreshSelectedContextIfNeeded()
         }
         .onChange(of: viewModel.selectedHighlightFilterMode) { _, _ in
@@ -39,7 +35,13 @@ struct ContentView: View {
         .onChange(of: viewModel.droppedFiles.map(\.pathKey)) { _, pathKeys in
             let validKeys = Set(pathKeys)
             let filtered = tableSelection.intersection(validKeys)
-            if filtered != tableSelection {
+            if filtered.isEmpty {
+                if let firstPathKey = pathKeys.first {
+                    tableSelection = [firstPathKey]
+                } else {
+                    tableSelection = []
+                }
+            } else if filtered != tableSelection {
                 tableSelection = filtered
             }
             refreshSelectedContextIfNeeded()
@@ -68,9 +70,15 @@ struct ContentView: View {
     private var sidebar: some View {
         VStack(spacing: 0) {
             List(selection: $tableSelection) {
-                sidebarSection(title: "Processed", files: viewModel.processedFiles)
-                sidebarSection(title: "Processing", files: viewModel.processingFiles)
-                sidebarSection(title: "Pending", files: viewModel.pendingFiles)
+                if !viewModel.processedFiles.isEmpty {
+                    sidebarSection(title: "Processed", files: viewModel.processedFiles)
+                }
+                if !viewModel.processingFiles.isEmpty {
+                    sidebarSection(title: "Processing", files: viewModel.processingFiles)
+                }
+                if !viewModel.pendingFiles.isEmpty {
+                    sidebarSection(title: "Pending", files: viewModel.pendingFiles)
+                }
             }
             .listStyle(.sidebar)
 
@@ -113,23 +121,32 @@ struct ContentView: View {
 
     private func sidebarSection(title: String, files: [DroppedFileItem]) -> some View {
         Section {
-            if files.isEmpty {
-                Text("None")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-            } else {
-                ForEach(files) { file in
-                    sidebarRow(for: file)
-                        .tag(file.pathKey)
-                }
+            ForEach(files) { file in
+                sidebarRow(for: file)
+                    .tag(file.pathKey)
+                    .listRowInsets(EdgeInsets(top: 4, leading: 8, bottom: 4, trailing: 8))
             }
         } header: {
             Text("\(title) (\(files.count))")
+                .padding(.bottom, 4)
         }
     }
 
     private func sidebarRow(for file: DroppedFileItem) -> some View {
-        HStack(alignment: .top, spacing: 10) {
+        let isHovered = hoveredPathKey == file.pathKey
+        let isFocused = tableSelection.contains(file.pathKey)
+
+        return HStack(alignment: .center, spacing: 10) {
+            Button {
+                viewModel.toggleSelectedFilePathKey(file.pathKey)
+            } label: {
+                Image(systemName: viewModel.selectedFilePathKeys.contains(file.pathKey) ? "checkmark.circle.fill" : "circle")
+                    .font(.system(size: 20, weight: .semibold))
+                    .foregroundStyle(viewModel.selectedFilePathKeys.contains(file.pathKey) ? Color.accentColor : Color.secondary)
+            }
+            .buttonStyle(.plain)
+            .frame(width: 24, height: 40, alignment: .center)
+
             Group {
                 if let thumbnail = viewModel.thumbnailByPath[file.pathKey] {
                     Image(nsImage: thumbnail)
@@ -149,30 +166,58 @@ struct ContentView: View {
             .clipShape(RoundedRectangle(cornerRadius: 6))
 
             VStack(alignment: .leading, spacing: 2) {
-                HStack(spacing: 6) {
-                    Image(systemName: viewModel.selectedFilePathKeys.contains(file.pathKey) ? "checkmark.circle.fill" : "circle")
-                        .foregroundStyle(viewModel.selectedFilePathKeys.contains(file.pathKey) ? Color.accentColor : Color.secondary)
-                    Text(file.fileName)
-                        .lineLimit(1)
-                        .truncationMode(.middle)
-                }
+                Text(file.fileName)
+                    .font(.headline)
+                    .lineLimit(1)
+                    .truncationMode(.middle)
 
                 HStack(spacing: 8) {
                     Text(file.durationLabel)
+                        .monospacedDigit()
                         .foregroundStyle(.secondary)
-                    Text(file.quickScanLabel)
-                        .foregroundStyle(scanStatusColor(file.quickScanStatus))
+                    if let status = statusBadgeModel(for: file.quickScanStatus) {
+                        statusBadge(
+                            label: status.label,
+                            tint: status.tint
+                        )
+                    }
                 }
-                .font(.caption)
+                .font(.subheadline)
 
                 Text(file.quickStatsSummary)
-                    .font(.caption2)
+                    .font(.subheadline.weight(.semibold))
+                    .monospacedDigit()
                     .foregroundStyle(.secondary)
                     .lineLimit(1)
             }
+            .frame(maxWidth: .infinity, alignment: .leading)
         }
-        .padding(.vertical, 2)
+        .padding(.vertical, 4)
+        .background(
+            RoundedRectangle(cornerRadius: 8)
+                .fill(Color.secondary.opacity(isHovered && !isFocused ? 0.10 : 0.0))
+        )
+        .frame(minHeight: 72)
         .contentShape(Rectangle())
+        .onHover { inside in
+            if inside {
+                hoveredPathKey = file.pathKey
+            } else if hoveredPathKey == file.pathKey {
+                hoveredPathKey = nil
+            }
+        }
+        .contextMenu {
+            Button("Reveal In Finder") {
+                viewModel.revealInputFile(pathKey: file.pathKey)
+            }
+            Button("Re-Analyze") {
+                viewModel.reanalyzeFile(pathKey: file.pathKey)
+            }
+            Divider()
+            Button("Remove", role: .destructive) {
+                viewModel.removeFile(pathKey: file.pathKey)
+            }
+        }
     }
 
     private var detailPane: some View {
@@ -247,7 +292,7 @@ struct ContentView: View {
 
     private var controlBar: some View {
         GroupBox {
-            HStack(alignment: .top, spacing: 16) {
+            HStack(alignment: .center, spacing: 16) {
                 VStack(alignment: .leading, spacing: 10) {
                     HStack(spacing: 10) {
                         Text("Mode")
@@ -286,11 +331,14 @@ struct ContentView: View {
                     viewModel.process()
                 }
                 .buttonStyle(.borderedProminent)
-                .controlSize(.large)
-                .font(.title3.weight(.semibold))
+                .controlSize(.extraLarge)
+                .font(.title2.weight(.semibold))
+                .frame(minWidth: 148, minHeight: 50)
+                .padding(.vertical, 6)
                 .keyboardShortcut(.defaultAction)
                 .disabled(viewModel.selectedFileCount == 0 || viewModel.isProcessing)
             }
+            .padding(.vertical, 2)
         }
     }
 
@@ -421,6 +469,31 @@ struct ContentView: View {
             return .secondary
         case .failed:
             return .red
+        }
+    }
+
+    private func statusBadge(label: String, tint: Color) -> some View {
+        Text(label)
+            .font(.caption.weight(.semibold))
+            .foregroundStyle(tint)
+            .padding(.horizontal, 7)
+            .padding(.vertical, 2)
+            .background(
+                Capsule(style: .continuous)
+                    .fill(tint.opacity(0.14))
+            )
+    }
+
+    private func statusBadgeModel(for status: QuickScanStatus) -> (label: String, tint: Color)? {
+        switch status {
+        case .pending:
+            return ("Queued", .secondary)
+        case .scanning:
+            return ("Scanning", .orange)
+        case .done:
+            return nil
+        case .failed:
+            return ("Failed", .red)
         }
     }
 
