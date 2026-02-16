@@ -52,7 +52,7 @@ extension BasicTelemetryExtractionService {
         return (stbl, stsz, stsc, stsd, stts)
     }
 
-    func extractPacketPreview(inTelemetryTrak trak: MP4BoxHeader, data: Data) throws -> PacketPreviewResult {
+    func extractPacketPreview(inTelemetryTrak trak: MP4BoxHeader, data: Data, maxSamples: Int = 2000) throws -> PacketPreviewResult {
         let (stbl, stsz, stsc, _, stts) = try telemetrySampleTables(inTelemetryTrak: trak, data: data)
         let chunkBox = try firstChild(named: "stco", in: stbl, data: data)
             ?? firstChild(named: "co64", in: stbl, data: data)
@@ -72,7 +72,7 @@ extension BasicTelemetryExtractionService {
         var packetRecords: [PacketRecord] = []
         var packetIndex = 0
 
-        for (sampleIndex, location) in sampleLocations.prefix(2000).enumerated() {
+        for (sampleIndex, location) in sampleLocations.prefix(maxSamples).enumerated() {
             guard location.offset >= 0,
                   location.size > 0,
                   location.offset + location.size <= data.count
@@ -355,10 +355,13 @@ extension BasicTelemetryExtractionService {
             boxSize = upperBound - offset
             headerSize = 8
         } else {
-            guard size32 >= 8, size32 <= UInt32(upperBound - offset) else {
+            // Avoid trapping conversions when parsing very large files/ranges.
+            let maxAllowedSize = upperBound - offset
+            let sizeInt = Int(size32)
+            guard sizeInt >= 8, sizeInt <= maxAllowedSize else {
                 throw TelemetryExtractionError.decodeFailed("Invalid box size")
             }
-            boxSize = Int(size32)
+            boxSize = sizeInt
             headerSize = 8
         }
 

@@ -9,9 +9,18 @@ enum ProcessingMode: String, CaseIterable, Identifiable, Codable {
     var title: String {
         switch self {
         case .full:
-            return "Full"
+            return "Full Per File"
         case .highlights:
-            return "Highlights"
+            return "Highlights Reel"
+        }
+    }
+
+    var detail: String {
+        switch self {
+        case .full:
+            return "Export one full overlay video per selected file."
+        case .highlights:
+            return "Create one combined highlights reel from all selected files."
         }
     }
 

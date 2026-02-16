@@ -6,16 +6,129 @@ import CoreImage
 
 @MainActor
 final class AppViewModel: ObservableObject {
-    @Published var selectedMode: ProcessingMode = .full
-    @Published var droppedFiles: [URL] = []
+    @Published var selectedMode: ProcessingMode = .highlights
+    @Published var droppedFiles: [DroppedFileItem] = []
     @Published var isDropTargeted = false
     @Published var isProcessing = false
     @Published var progress: Double = 0
     @Published var statusMessage = "Drop MP4 files to begin"
     @Published var activeFileName: String?
     @Published var highlightSegmentLines: [String] = []
+    @Published var highlightSegmentPreviewText = ""
+    @Published var selectedFilePathKeys: Set<String> = []
+    @Published var completionSummary: ProcessingCompletionSummary?
+    @Published var isCompletionAlertPresented = false
 
     private let telemetryExtractor: TelemetryExtractionService = BasicTelemetryExtractionService()
+    private let maxConcurrentQuickScans = 2
+    private var activeQuickScans = 0
+    private var pendingQuickScanPaths: [String] = []
+    private var quickScanTasksByPath: [String: Task<Void, Never>] = [:]
+    private static let durationFormatter: DateComponentsFormatter = {
+        let formatter = DateComponentsFormatter()
+        formatter.allowedUnits = [.hour, .minute, .second]
+        formatter.unitsStyle = .positional
+        formatter.zeroFormattingBehavior = [.pad]
+        return formatter
+    }()
+    private static let byteCountFormatter: ByteCountFormatter = {
+        let formatter = ByteCountFormatter()
+        formatter.countStyle = .file
+        formatter.allowedUnits = [.useKB, .useMB, .useGB, .useTB]
+        return formatter
+    }()
+
+    var selectedFileCount: Int {
+        droppedFiles.reduce(into: 0) { count, file in
+            if selectedFilePathKeys.contains(file.pathKey) {
+                count += 1
+            }
+        }
+    }
+
+    var selectedInputURLs: [URL] {
+        droppedFiles
+            .filter { selectedFilePathKeys.contains($0.pathKey) }
+            .map(\.url)
+    }
+
+    var goButtonTitle: String {
+        isProcessing ? "Working…" : "Go"
+    }
+
+    var planOutputSummary: String {
+        guard selectedFileCount > 0 else { return "Select clips to continue" }
+        switch selectedMode {
+        case .highlights:
+            return "1 combined highlights reel"
+        case .full:
+            return "\(selectedFileCount) full overlay file(s)"
+        }
+    }
+
+    var planSelectionSummary: String {
+        "\(selectedFileCount) of \(droppedFiles.count) file(s)"
+    }
+
+    var planDurationSummary: String {
+        guard selectedFileCount > 0 else { return "—" }
+        let knownDurations = selectedQuickStats.compactMap(\.durationSeconds)
+        guard !knownDurations.isEmpty else { return "Calculating…" }
+
+        let totalSeconds = knownDurations.reduce(0, +)
+        let formatted = Self.durationFormatter.string(from: totalSeconds) ?? "\(Int(totalSeconds))s"
+        let pendingCount = selectedFileCount - knownDurations.count
+        if pendingCount > 0 {
+            return "\(formatted) (\(pendingCount) pending)"
+        }
+        return formatted
+    }
+
+    var planSizeSummary: String {
+        guard selectedFileCount > 0 else { return "—" }
+        guard !selectedQuickStats.isEmpty else { return "Calculating…" }
+
+        let totalBytes = selectedQuickStats.reduce(into: UInt64(0)) { sum, stats in
+            sum += stats.fileSizeBytes
+        }
+        let formatted = Self.byteCountFormatter.string(fromByteCount: Int64(min(totalBytes, UInt64(Int64.max))))
+        let pendingCount = selectedFileCount - selectedQuickStats.count
+        if pendingCount > 0 {
+            return "\(formatted) + \(pendingCount) pending"
+        }
+        return formatted
+    }
+
+    var planWOTSummary: String {
+        guard selectedFileCount > 0 else { return "—" }
+        guard !selectedQuickStats.isEmpty else { return "Calculating…" }
+
+        let totalWOT = selectedQuickStats.reduce(0.0) { $0 + $1.wotSeconds }
+        let pendingCount = selectedFileCount - selectedQuickStats.count
+        let base = String(format: "%.1f s", totalWOT)
+        if pendingCount > 0 {
+            return "\(base) + pending"
+        }
+        return base
+    }
+
+    var planPeakSpeedSummary: String {
+        guard selectedFileCount > 0 else { return "—" }
+        guard let maxSpeed = selectedQuickStats.map(\.maxSpeedMPH).max() else { return "Calculating…" }
+
+        let pendingCount = selectedFileCount - selectedQuickStats.count
+        let base = String(format: "%.0f mph", maxSpeed)
+        if pendingCount > 0 {
+            return "\(base) + pending"
+        }
+        return base
+    }
+
+    private var selectedQuickStats: [QuickTelemetryStats] {
+        droppedFiles
+            .filter { selectedFilePathKeys.contains($0.pathKey) }
+            .compactMap(\.quickStats)
+    }
 
     func addDroppedURLs(_ urls: [URL]) {
         var collected: [URL] = []
@@ -28,39 +141,166 @@ final class AppViewModel: ObservableObject {
             }
         }
 
-        let deduped = dedupeByPath(droppedFiles + collected)
-        droppedFiles = deduped.sorted { $0.lastPathComponent < $1.lastPathComponent }
-
         if collected.isEmpty {
             statusMessage = "No MP4 files found in drop"
-        } else {
-            statusMessage = "\(droppedFiles.count) file(s) ready"
+            return
         }
+
+        let currentByPath = Dictionary(uniqueKeysWithValues: droppedFiles.map { ($0.pathKey, $0) })
+        let deduped = dedupeByPath(collected)
+        var newlyAddedPaths: [String] = []
+        var merged = currentByPath
+
+        for url in deduped {
+            let key = url.standardizedFileURL.path
+            guard merged[key] == nil else { continue }
+            merged[key] = DroppedFileItem(url: url)
+            newlyAddedPaths.append(key)
+        }
+
+        droppedFiles = merged.values.sorted { $0.url.lastPathComponent < $1.url.lastPathComponent }
+        if selectedFilePathKeys.isEmpty {
+            selectedFilePathKeys = Set(droppedFiles.map(\.pathKey))
+        } else {
+            selectedFilePathKeys.formUnion(newlyAddedPaths)
+        }
+        enqueueQuickScans(for: newlyAddedPaths)
+        updateReadyStatus()
+    }
+
+    func setSelectedFilePathKeys(_ keys: Set<String>) {
+        selectedFilePathKeys = keys
+        updateReadyStatus()
+    }
+
+    func dismissCompletionAlert() {
+        isCompletionAlertPresented = false
+        completionSummary = nil
+    }
+
+    func revealInFinder(urls: [URL]) {
+        guard !urls.isEmpty else { return }
+        NSWorkspace.shared.activateFileViewerSelecting(urls)
     }
 
     func clearFiles() {
         guard !isProcessing else { return }
+        for task in quickScanTasksByPath.values {
+            task.cancel()
+        }
+        quickScanTasksByPath.removeAll()
+        pendingQuickScanPaths.removeAll()
+        activeQuickScans = 0
         droppedFiles.removeAll()
+        selectedFilePathKeys.removeAll()
         progress = 0
         activeFileName = nil
         highlightSegmentLines = []
+        highlightSegmentPreviewText = ""
+        completionSummary = nil
+        isCompletionAlertPresented = false
         statusMessage = "Drop MP4 files to begin"
     }
 
     func process() {
         guard !isProcessing else { return }
-        guard !droppedFiles.isEmpty else {
-            statusMessage = "Drop at least one MP4 file first"
+        completionSummary = nil
+        isCompletionAlertPresented = false
+        let selected = selectedInputURLs
+        guard !selected.isEmpty else {
+            statusMessage = "Select at least one MP4 file first"
             return
         }
 
-        guard let outputTarget = chooseOutputTarget(for: droppedFiles, mode: selectedMode) else {
+        guard let outputTarget = chooseOutputTarget(for: selected, mode: selectedMode) else {
             statusMessage = "Export canceled"
             return
         }
 
         Task {
-            await runProcessing(for: droppedFiles, mode: selectedMode, outputTarget: outputTarget)
+            await runProcessing(for: selected, mode: selectedMode, outputTarget: outputTarget)
+        }
+    }
+
+    private func enqueueQuickScans(for pathKeys: [String]) {
+        for key in pathKeys where !pendingQuickScanPaths.contains(key) && quickScanTasksByPath[key] == nil {
+            pendingQuickScanPaths.append(key)
+        }
+        launchQueuedQuickScansIfPossible()
+    }
+
+    private func launchQueuedQuickScansIfPossible() {
+        while activeQuickScans < maxConcurrentQuickScans, !pendingQuickScanPaths.isEmpty {
+            let key = pendingQuickScanPaths.removeFirst()
+            guard let file = droppedFiles.first(where: { $0.pathKey == key }) else { continue }
+            guard quickScanTasksByPath[key] == nil else { continue }
+            setQuickScanStatus(for: key, status: .scanning)
+            activeQuickScans += 1
+
+            let extractor = telemetryExtractor
+            let task = Task.detached(priority: .background) { [url = file.url] in
+                do {
+                    let stats = try await extractor.quickScan(from: url)
+                    await MainActor.run {
+                        self.handleQuickScanFinished(for: key, result: .success(stats))
+                    }
+                } catch {
+                    await MainActor.run {
+                        self.handleQuickScanFinished(for: key, result: .failure(error))
+                    }
+                }
+            }
+            quickScanTasksByPath[key] = task
+        }
+    }
+
+    private func handleQuickScanFinished(for pathKey: String, result: Result<QuickTelemetryStats, Error>) {
+        quickScanTasksByPath[pathKey] = nil
+        activeQuickScans = max(0, activeQuickScans - 1)
+        switch result {
+        case let .success(stats):
+            setQuickScanStatus(for: pathKey, status: .done(stats))
+        case let .failure(error):
+            setQuickScanStatus(for: pathKey, status: .failed(error.localizedDescription))
+        }
+        updateReadyStatus()
+        launchQueuedQuickScansIfPossible()
+    }
+
+    private func setQuickScanStatus(for pathKey: String, status: QuickScanStatus) {
+        guard let index = droppedFiles.firstIndex(where: { $0.pathKey == pathKey }) else { return }
+        droppedFiles[index].quickScanStatus = status
+    }
+
+    private func updateReadyStatus() {
+        let totalCount = droppedFiles.count
+        let scannedCount = droppedFiles.reduce(into: 0) { count, file in
+            if case .done = file.quickScanStatus {
+                count += 1
+            } else if case .failed = file.quickScanStatus {
+                count += 1
+            }
+        }
+        let pendingCount = droppedFiles.reduce(into: 0) { count, file in
+            if case .pending = file.quickScanStatus {
+                count += 1
+            } else if case .scanning = file.quickScanStatus {
+                count += 1
+            }
+        }
+
+        if totalCount == 0 {
+            statusMessage = "Drop MP4 files to begin"
+            return
+        }
+
+        selectedFilePathKeys = selectedFilePathKeys.intersection(Set(droppedFiles.map(\.pathKey)))
+        let selectedCount = selectedFileCount
+
+        if pendingCount > 0 {
+            statusMessage = "\(totalCount) file(s), \(selectedCount) selected • scanned \(scannedCount)/\(totalCount)"
+        } else {
+            statusMessage = "\(totalCount) file(s), \(selectedCount) selected • scanned \(scannedCount)/\(totalCount) • ready"
         }
     }
 
@@ -69,14 +309,25 @@ final class AppViewModel: ObservableObject {
         progress = 0
         activeFileName = nil
         highlightSegmentLines = []
+        highlightSegmentPreviewText = ""
 
         defer {
             isProcessing = false
         }
 
+        switch mode {
+        case .full:
+            await runFullExports(inputs: inputs, outputTarget: outputTarget)
+        case .highlights:
+            await runHighlightsReelExport(inputs: inputs, outputTarget: outputTarget)
+        }
+    }
+
+    private func runFullExports(inputs: [URL], outputTarget: OutputTarget) async {
         let total = Double(inputs.count)
         var successCount = 0
         var failureCount = 0
+        var exportedURLs: [URL] = []
 
         for (index, input) in inputs.enumerated() {
             let sequence = index + 1
@@ -86,51 +337,22 @@ final class AppViewModel: ObservableObject {
             let fileWeight = 1.0 / total
 
             do {
-                let outputURL = try buildOutputURL(for: input, mode: mode, outputTarget: outputTarget, isSingleInput: inputs.count == 1)
-
-                switch mode {
-                case .highlights:
-                    statusMessage = "Analyzing highlights \(input.lastPathComponent) (\(sequence)/\(inputs.count))"
-                    let session = try await telemetryExtractor.extract(from: input)
-                    highlightSegmentLines = session.highlightSegmentLines
-                    guard !session.highlightSegments.isEmpty else {
-                        throw ExportError.noHighlightsSelected
+                let outputURL = try buildOutputURL(for: input, mode: .full, outputTarget: outputTarget, isSingleInput: inputs.count == 1)
+                try await exportFullVideo(
+                    inputURL: input,
+                    outputURL: outputURL,
+                    onProgress: { [weak self] pct in
+                        self?.updateExportProgress(
+                            fileProgress: pct,
+                            inputName: input.lastPathComponent,
+                            sequence: sequence,
+                            totalInputs: inputs.count,
+                            base: fileBase,
+                            weight: fileWeight
+                        )
                     }
-                    try await exportHighlightsVideo(
-                        inputURL: input,
-                        segments: session.highlightSegments,
-                        overlaySamplesByDecisecond: session.overlaySamplesByDecisecond,
-                        outputURL: outputURL,
-                        onProgress: { [weak self] pct in
-                            self?.updateExportProgress(
-                                fileProgress: pct,
-                                inputName: input.lastPathComponent,
-                                sequence: sequence,
-                                totalInputs: inputs.count,
-                                base: fileBase,
-                                weight: fileWeight
-                            )
-                        }
-                    )
-
-                case .full:
-                    highlightSegmentLines = []
-                    try await exportFullVideo(
-                        inputURL: input,
-                        outputURL: outputURL,
-                        onProgress: { [weak self] pct in
-                            self?.updateExportProgress(
-                                fileProgress: pct,
-                                inputName: input.lastPathComponent,
-                                sequence: sequence,
-                                totalInputs: inputs.count,
-                                base: fileBase,
-                                weight: fileWeight
-                            )
-                        }
-                    )
-                }
-
+                )
+                exportedURLs.append(outputURL)
                 successCount += 1
                 progress = Double(sequence) / total
                 statusMessage = "Exported: \(outputURL.lastPathComponent)"
@@ -143,10 +365,98 @@ final class AppViewModel: ObservableObject {
 
         progress = 1
         if failureCount == 0 {
-            statusMessage = "Done: \(successCount) file(s) exported"
+            statusMessage = "Done: \(successCount) full file(s) exported"
         } else {
             statusMessage = "Done: \(successCount) exported, \(failureCount) failed"
         }
+
+        if successCount > 0 {
+            presentCompletion(
+                title: "Export Complete",
+                message: failureCount == 0
+                    ? "Exported \(successCount) full video file(s)."
+                    : "Exported \(successCount) file(s). \(failureCount) file(s) failed.",
+                outputURLs: exportedURLs
+            )
+        }
+    }
+
+    private func runHighlightsReelExport(inputs: [URL], outputTarget: OutputTarget) async {
+        do {
+            let outputURL = try buildHighlightsReelOutputURL(from: outputTarget)
+            activeFileName = nil
+            statusMessage = "Analyzing \(inputs.count) selected file(s)…"
+            progress = 0.05
+            let analysis = try await analyzeHighlightsInputsOffMain(inputs: inputs)
+            let reelInputs = analysis.reelInputs
+            let previewLines = analysis.previewLines
+            let previewText = analysis.previewText
+            progress = 0.45
+
+            guard !reelInputs.isEmpty else {
+                throw ExportError.noHighlightsSelected
+            }
+
+            highlightSegmentLines = previewLines
+            highlightSegmentPreviewText = previewText
+            try await exportHighlightsReel(
+                inputs: reelInputs,
+                outputURL: outputURL,
+                onProgress: { [weak self] pct in
+                    let bounded = min(1, max(0, pct))
+                    self?.progress = 0.45 + (bounded * 0.55)
+                    self?.statusMessage = String(format: "Building highlights reel %.0f%%", bounded * 100)
+                }
+            )
+
+            progress = 1
+            statusMessage = "Done: \(outputURL.lastPathComponent)"
+            presentCompletion(
+                title: "Highlights Reel Ready",
+                message: "Created one highlights reel from \(inputs.count) selected file(s).",
+                outputURLs: [outputURL]
+            )
+        } catch {
+            progress = 1
+            statusMessage = "Highlights reel failed: \(error.localizedDescription)"
+        }
+    }
+
+    private func extractTelemetryOffMain(from input: URL) async throws -> TelemetrySession {
+        let extractor = telemetryExtractor
+        return try await Task.detached(priority: .userInitiated) {
+            try await extractor.extract(from: input)
+        }.value
+    }
+
+    private func analyzeHighlightsInputsOffMain(inputs: [URL]) async throws -> HighlightsAnalysisResult {
+        let extractor = telemetryExtractor
+        return try await Task.detached(priority: .userInitiated) {
+            var reelInputs: [HighlightsReelInput] = []
+            var previewLines: [String] = []
+
+            for input in inputs {
+                let session = try await extractor.extract(from: input)
+                if !session.highlightSegments.isEmpty {
+                    reelInputs.append(
+                        HighlightsReelInput(
+                            inputURL: input,
+                            highlightSegments: session.highlightSegments,
+                            overlaySamplesByDecisecond: session.overlaySamplesByDecisecond
+                        )
+                    )
+                    previewLines.append("[\(input.lastPathComponent)]")
+                    previewLines.append(contentsOf: session.highlightSegmentLines)
+                    previewLines.append("")
+                }
+            }
+
+            return HighlightsAnalysisResult(
+                reelInputs: reelInputs,
+                previewLines: previewLines,
+                previewText: previewLines.joined(separator: "\n")
+            )
+        }.value
     }
 
     private func updateExportProgress(
@@ -166,6 +476,11 @@ final class AppViewModel: ObservableObject {
             totalInputs,
             bounded * 100
         )
+    }
+
+    private func presentCompletion(title: String, message: String, outputURLs: [URL]) {
+        completionSummary = ProcessingCompletionSummary(title: title, message: message, outputURLs: outputURLs)
+        isCompletionAlertPresented = true
     }
 
     private func exportFullVideo(
@@ -236,7 +551,8 @@ final class AppViewModel: ObservableObject {
                 HighlightTimelineSegment(
                     outputStartSeconds: outputStart.seconds,
                     outputEndSeconds: cursor.seconds,
-                    sourceStartSeconds: Double(segment.startSecond)
+                    sourceStartSeconds: Double(segment.startSecond),
+                    sampleSourceIndex: 0
                 )
             )
         }
@@ -257,7 +573,90 @@ final class AppViewModel: ObservableObject {
         session.videoComposition = try await buildHighlightOverlayComposition(
             asset: composition,
             timelineSegments: timelineSegments,
-            overlaySamplesByDecisecond: overlaySamplesByDecisecond
+            sampleSources: [overlaySamplesByDecisecond]
+        )
+
+        try await export(session, to: outputURL, as: outputType, onProgress: onProgress)
+    }
+
+    private func exportHighlightsReel(
+        inputs: [HighlightsReelInput],
+        outputURL: URL,
+        onProgress: @escaping (Double) -> Void
+    ) async throws {
+        let composition = AVMutableComposition()
+        guard let compositionVideo = composition.addMutableTrack(withMediaType: .video, preferredTrackID: kCMPersistentTrackID_Invalid) else {
+            throw ExportError.compositionTrackFailed
+        }
+        let compositionAudio = composition.addMutableTrack(withMediaType: .audio, preferredTrackID: kCMPersistentTrackID_Invalid)
+
+        var cursor = CMTime.zero
+        var timelineSegments: [HighlightTimelineSegment] = []
+        var sampleSources: [[Int: OverlayTelemetrySample]] = []
+
+        for (sourceIndex, reelInput) in inputs.enumerated() {
+            sampleSources.append(reelInput.overlaySamplesByDecisecond)
+            let asset = AVURLAsset(url: reelInput.inputURL)
+            let duration = try await asset.load(.duration)
+            let sourceVideoTracks = try await asset.loadTracks(withMediaType: .video)
+            guard let sourceVideo = sourceVideoTracks.first else {
+                throw ExportError.missingVideoTrack
+            }
+
+            if sourceIndex == 0 {
+                compositionVideo.preferredTransform = try await sourceVideo.load(.preferredTransform)
+            }
+
+            let sourceAudio = try await asset.loadTracks(withMediaType: .audio).first
+            for segment in reelInput.highlightSegments {
+                let start = CMTime(seconds: Double(segment.startSecond), preferredTimescale: 600)
+                let endInclusive = CMTime(seconds: Double(segment.endSecond + 1), preferredTimescale: 600)
+                let clampedStart = CMTimeMaximum(.zero, CMTimeMinimum(start, duration))
+                let clampedEnd = CMTimeMaximum(clampedStart, CMTimeMinimum(endInclusive, duration))
+                let range = CMTimeRange(start: clampedStart, end: clampedEnd)
+                if range.duration <= .zero { continue }
+
+                let outputStart = cursor
+                try compositionVideo.insertTimeRange(range, of: sourceVideo, at: cursor)
+                if let sourceAudio, let compositionAudio {
+                    try compositionAudio.insertTimeRange(range, of: sourceAudio, at: cursor)
+                }
+
+                cursor = cursor + range.duration
+                timelineSegments.append(
+                    HighlightTimelineSegment(
+                        outputStartSeconds: outputStart.seconds,
+                        outputEndSeconds: cursor.seconds,
+                        sourceStartSeconds: Double(segment.startSecond),
+                        sampleSourceIndex: sourceIndex
+                    )
+                )
+
+                if timelineSegments.count.isMultiple(of: 24) {
+                    await Task.yield()
+                }
+            }
+
+            await Task.yield()
+        }
+
+        if cursor <= .zero {
+            throw ExportError.noHighlightsSelected
+        }
+
+        guard let session = AVAssetExportSession(asset: composition, presetName: AVAssetExportPresetHighestQuality) else {
+            throw ExportError.exportSessionUnavailable
+        }
+
+        session.shouldOptimizeForNetworkUse = false
+        let outputType: AVFileType = session.supportedFileTypes.contains(.mp4)
+            ? .mp4
+            : (session.supportedFileTypes.first ?? .mp4)
+
+        session.videoComposition = try await buildHighlightOverlayComposition(
+            asset: composition,
+            timelineSegments: timelineSegments,
+            sampleSources: sampleSources
         )
 
         try await export(session, to: outputURL, as: outputType, onProgress: onProgress)
@@ -266,19 +665,21 @@ final class AppViewModel: ObservableObject {
     private func buildHighlightOverlayComposition(
         asset: AVAsset,
         timelineSegments: [HighlightTimelineSegment],
-        overlaySamplesByDecisecond: [Int: OverlayTelemetrySample]
+        sampleSources: [[Int: OverlayTelemetrySample]]
     ) async throws -> AVVideoComposition {
         try await AVVideoComposition.videoComposition(with: asset, applyingCIFiltersWithHandler: { request in
             let sourceImage = request.sourceImage
             let outputSeconds = request.compositionTime.seconds
 
-            guard let sourceSeconds = Self.mapSourceSeconds(
+            guard let mapped = Self.mapSourceSeconds(
                 forOutputSeconds: outputSeconds,
                 timelineSegments: timelineSegments
             ),
+            mapped.sampleSourceIndex >= 0,
+            mapped.sampleSourceIndex < sampleSources.count,
             let sample = Self.sampleAtSourceSeconds(
-                sourceSeconds,
-                from: overlaySamplesByDecisecond
+                mapped.sourceSeconds,
+                from: sampleSources[mapped.sampleSourceIndex]
             )
             else {
                 request.finish(with: sourceImage, context: nil)
@@ -297,11 +698,14 @@ final class AppViewModel: ObservableObject {
     private nonisolated static func mapSourceSeconds(
         forOutputSeconds outputSeconds: Double,
         timelineSegments: [HighlightTimelineSegment]
-    ) -> Double? {
+    ) -> MappedSourcePoint? {
         for segment in timelineSegments {
             if outputSeconds >= segment.outputStartSeconds, outputSeconds < segment.outputEndSeconds {
                 let offset = max(0, outputSeconds - segment.outputStartSeconds)
-                return segment.sourceStartSeconds + offset
+                return MappedSourcePoint(
+                    sourceSeconds: segment.sourceStartSeconds + offset,
+                    sampleSourceIndex: segment.sampleSourceIndex
+                )
             }
         }
         return nil
@@ -335,7 +739,6 @@ final class AppViewModel: ObservableObject {
     private nonisolated static func renderOverlayImage(sample: OverlayTelemetrySample, extent: CGRect) -> CIImage? {
         let mph = max(0, sample.speedMps * 2.2369362921)
         let rpm = max(0, sample.rpm)
-        let redline = 6500.0
         let maxRPM = 7000.0
         let rpmRatio = min(1, rpm / maxRPM)
         let steeringDeg = min(540, max(-540, sample.steeringDeg))
@@ -645,6 +1048,16 @@ final class AppViewModel: ObservableObject {
     }
 
     private func chooseOutputTarget(for inputs: [URL], mode: ProcessingMode) -> OutputTarget? {
+        if mode == .highlights {
+            let panel = NSSavePanel()
+            panel.canCreateDirectories = true
+            panel.allowedContentTypes = [.mpeg4Movie]
+            panel.nameFieldStringValue = defaultHighlightsReelOutputName(for: inputs)
+            panel.title = "Save Highlights Reel"
+            panel.message = "Choose where to save the combined highlights reel"
+            return panel.runModal() == .OK ? panel.url.map(OutputTarget.singleFile) : nil
+        }
+
         if inputs.count == 1 {
             let input = inputs[0]
             let panel = NSSavePanel()
@@ -668,6 +1081,23 @@ final class AppViewModel: ObservableObject {
             return nil
         }
         return .folder(folderURL)
+    }
+
+    private func defaultHighlightsReelOutputName(for inputs: [URL]) -> String {
+        if inputs.count == 1, let first = inputs.first {
+            return ProcessingMode.highlights.defaultOutputName(for: first)
+        }
+        return "highlights.reel.mp4"
+    }
+
+    private func buildHighlightsReelOutputURL(from outputTarget: OutputTarget) throws -> URL {
+        guard case let .singleFile(outputURL) = outputTarget else {
+            throw ExportError.unsupportedOutputType
+        }
+        if FileManager.default.fileExists(atPath: outputURL.path) {
+            try FileManager.default.removeItem(at: outputURL)
+        }
+        return outputURL
     }
 
     private func buildOutputURL(for input: URL, mode: ProcessingMode, outputTarget: OutputTarget, isSingleInput: Bool) throws -> URL {
@@ -716,6 +1146,54 @@ final class AppViewModel: ObservableObject {
     }
 }
 
+struct DroppedFileItem: Identifiable {
+    let url: URL
+    var quickScanStatus: QuickScanStatus
+
+    init(url: URL, quickScanStatus: QuickScanStatus = .pending) {
+        self.url = url
+        self.quickScanStatus = quickScanStatus
+    }
+
+    var id: String { pathKey }
+    var pathKey: String { url.standardizedFileURL.path }
+    var fileName: String { url.lastPathComponent }
+    var maxSpeedMPHValue: Double { quickStats?.maxSpeedMPH ?? -1 }
+    var maxRPMValue: Double { quickStats?.maxRPM ?? -1 }
+    var wotSecondsValue: Double { quickStats?.wotSeconds ?? -1 }
+    var quickStats: QuickTelemetryStats? {
+        if case let .done(stats) = quickScanStatus {
+            return stats
+        }
+        return nil
+    }
+    var quickScanLabel: String {
+        switch quickScanStatus {
+        case .pending:
+            return "Queued"
+        case .scanning:
+            return "Scanning"
+        case .done:
+            return "Ready"
+        case .failed:
+            return "Failed"
+        }
+    }
+}
+
+enum QuickScanStatus {
+    case pending
+    case scanning
+    case done(QuickTelemetryStats)
+    case failed(String)
+}
+
+struct ProcessingCompletionSummary {
+    let title: String
+    let message: String
+    let outputURLs: [URL]
+}
+
 private enum OutputTarget {
     case singleFile(URL)
     case folder(URL)
@@ -751,4 +1229,22 @@ private struct HighlightTimelineSegment {
     let outputStartSeconds: Double
     let outputEndSeconds: Double
     let sourceStartSeconds: Double
+    let sampleSourceIndex: Int
+}
+
+private struct MappedSourcePoint {
+    let sourceSeconds: Double
+    let sampleSourceIndex: Int
+}
+
+private struct HighlightsReelInput {
+    let inputURL: URL
+    let highlightSegments: [PlannedSegment]
+    let overlaySamplesByDecisecond: [Int: OverlayTelemetrySample]
+}
+
+private struct HighlightsAnalysisResult {
+    let reelInputs: [HighlightsReelInput]
+    let previewLines: [String]
+    let previewText: String
 }

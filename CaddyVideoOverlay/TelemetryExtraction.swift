@@ -1,3 +1,4 @@
+import AVFoundation
 import Foundation
 
 struct TelemetrySession: Sendable {
@@ -27,6 +28,14 @@ struct OverlayTelemetrySample: Sendable {
     let steeringDeg: Double
 }
 
+struct QuickTelemetryStats: Sendable {
+    let maxSpeedMPH: Double
+    let maxRPM: Double
+    let wotSeconds: Double
+    let durationSeconds: Double?
+    let fileSizeBytes: UInt64
+}
+
 enum TelemetryExtractionError: LocalizedError, Sendable {
     case unsupportedInput(String)
     case telemetryMissing(String)
@@ -46,6 +55,7 @@ enum TelemetryExtractionError: LocalizedError, Sendable {
 
 protocol TelemetryExtractionService: Sendable {
     func extract(from inputURL: URL) async throws -> TelemetrySession
+    func quickScan(from inputURL: URL) async throws -> QuickTelemetryStats
 }
 
 struct BasicTelemetryExtractionService: TelemetryExtractionService {
@@ -148,6 +158,96 @@ struct BasicTelemetryExtractionService: TelemetryExtractionService {
                 )
             },
             overlaySamplesByDecisecond: overlaySamplesByDecisecond
+        )
+    }
+
+    func quickScan(from inputURL: URL) async throws -> QuickTelemetryStats {
+        guard inputURL.pathExtension.caseInsensitiveCompare("mp4") == .orderedSame else {
+            throw TelemetryExtractionError.unsupportedInput("Only MP4 files are supported")
+        }
+
+        let values = try inputURL.resourceValues(forKeys: [.isRegularFileKey, .fileSizeKey])
+        guard values.isRegularFile == true else {
+            throw TelemetryExtractionError.unsupportedInput("Input is not a regular file")
+        }
+
+        let fileSizeBytes = UInt64(values.fileSize ?? 0)
+        guard fileSizeBytes > 0 else {
+            throw TelemetryExtractionError.decodeFailed("Input file is empty")
+        }
+
+        let asset = AVURLAsset(url: inputURL)
+        let durationSeconds: Double?
+        do {
+            let duration = try await asset.load(.duration)
+            durationSeconds = duration.seconds.isFinite ? max(0, duration.seconds) : nil
+        } catch {
+            durationSeconds = nil
+        }
+
+        let data: Data
+        do {
+            data = try Data(contentsOf: inputURL, options: [.mappedIfSafe])
+        } catch {
+            throw TelemetryExtractionError.decodeFailed("Failed to read file: \(error.localizedDescription)")
+        }
+
+        let topLevel = try parseBoxes(in: data, range: 0..<data.count)
+        guard let moov = topLevel.first(where: { $0.type == "moov" }) else {
+            throw TelemetryExtractionError.decodeFailed("MP4 metadata box 'moov' not found")
+        }
+
+        let moovChildren = try parseBoxes(in: data, range: moov.payloadRange)
+        let tracks = moovChildren.filter { $0.type == "trak" }
+        if tracks.isEmpty {
+            throw TelemetryExtractionError.telemetryMissing("No track boxes found in moov")
+        }
+
+        var telemetryTrack: MP4BoxHeader?
+        for trak in tracks {
+            if let handlerType = try telemetryHandlerType(inTrak: trak, data: data), handlerType == "adrv" {
+                telemetryTrack = trak
+                break
+            }
+        }
+
+        guard let telemetryTrack else {
+            throw TelemetryExtractionError.telemetryMissing("No telemetry track with handler type 'adrv' found")
+        }
+
+        let stsdEntries = try stsdEntryBoxes(inTelemetryTrak: telemetryTrack, data: data)
+        guard let adcoEntry = stsdEntries.first(where: { $0.type == "adco" }) else {
+            let types = stsdEntries.map(\.type).joined(separator: ", ")
+            throw TelemetryExtractionError.telemetryMissing("Telemetry track present but 'adco' sample entry not found (stsd: \(types))")
+        }
+
+        let metadata = try parseAdcoMetadata(from: adcoEntry, data: data)
+        let preview = try extractPacketPreview(inTelemetryTrak: telemetryTrack, data: data, maxSamples: 700)
+
+        let resolver = ChannelResolver(channelsByID: metadata.channelsByID)
+        let resolved = resolver.resolveRequiredChannels()
+        let observations = decodeObservations(
+            packetRecords: preview.packetRecords,
+            metadata: metadata,
+            resolved: resolved,
+            maxPackets: 2_000
+        )
+        let overlaySamplesByDecisecond = buildOverlaySamplesByDecisecond(observations: observations)
+
+        let maxSpeedMps = overlaySamplesByDecisecond.values.map(\.speedMps).max() ?? 0
+        let maxRPM = overlaySamplesByDecisecond.values.map(\.rpm).max() ?? 0
+        let wotTicks = overlaySamplesByDecisecond.values.reduce(into: 0) { acc, sample in
+            if sample.throttle >= 0.98, sample.brake <= 0.05 {
+                acc += 1
+            }
+        }
+
+        return QuickTelemetryStats(
+            maxSpeedMPH: max(0, maxSpeedMps * 2.2369362921),
+            maxRPM: max(0, maxRPM),
+            wotSeconds: Double(wotTicks) / 10.0,
+            durationSeconds: durationSeconds,
+            fileSizeBytes: fileSizeBytes
         )
     }
 
