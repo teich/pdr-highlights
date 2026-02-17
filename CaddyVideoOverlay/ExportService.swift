@@ -1,0 +1,255 @@
+import AVFoundation
+import CoreImage
+import Foundation
+
+enum OutputTarget {
+    case singleFile(URL)
+    case folder(URL)
+}
+
+enum ExportError: LocalizedError {
+    case missingVideoTrack
+    case compositionTrackFailed
+    case exportSessionUnavailable
+    case unsupportedOutputType
+    case noHighlightsSelected
+    case exportFailed(String)
+
+    var errorDescription: String? {
+        switch self {
+        case .missingVideoTrack:
+            return "Input has no video track"
+        case .compositionTrackFailed:
+            return "Failed to create composition track"
+        case .exportSessionUnavailable:
+            return "Failed to create export session"
+        case .unsupportedOutputType:
+            return "No supported output file type available"
+        case .noHighlightsSelected:
+            return "No highlight segments were selected"
+        case let .exportFailed(message):
+            return message
+        }
+    }
+}
+
+struct HighlightsReelInput {
+    let inputURL: URL
+    let highlightSegments: [PlannedSegment]
+    let overlaySamplesByDecisecond: [Int: OverlayTelemetrySample]
+}
+
+struct ExportService {
+    let outputPathService: OutputPathService
+
+    func exportFullVideo(
+        inputURL: URL,
+        outputURL: URL,
+        onProgress: @escaping (Double) -> Void
+    ) async throws {
+        let asset = AVURLAsset(url: inputURL)
+        let preset = AVAssetExportPresetHighestQuality
+        guard let session = AVAssetExportSession(asset: asset, presetName: preset) else {
+            throw ExportError.exportSessionUnavailable
+        }
+
+        session.shouldOptimizeForNetworkUse = false
+        let outputType: AVFileType = session.supportedFileTypes.contains(.mp4)
+            ? .mp4
+            : (session.supportedFileTypes.first ?? .mp4)
+
+        try await export(session, to: outputURL, as: outputType, onProgress: onProgress)
+    }
+
+    func exportHighlightsReel(
+        inputs: [HighlightsReelInput],
+        outputURL: URL,
+        onProgress: @escaping (Double) -> Void
+    ) async throws {
+        let composition = AVMutableComposition()
+        guard let compositionVideo = composition.addMutableTrack(withMediaType: .video, preferredTrackID: kCMPersistentTrackID_Invalid) else {
+            throw ExportError.compositionTrackFailed
+        }
+        let compositionAudio = composition.addMutableTrack(withMediaType: .audio, preferredTrackID: kCMPersistentTrackID_Invalid)
+
+        var cursor = CMTime.zero
+        var timelineSegments: [HighlightTimelineSegment] = []
+        var sampleSources: [[Int: OverlayTelemetrySample]] = []
+
+        for (sourceIndex, reelInput) in inputs.enumerated() {
+            sampleSources.append(reelInput.overlaySamplesByDecisecond)
+            let asset = AVURLAsset(url: reelInput.inputURL)
+            let duration = try await asset.load(.duration)
+            let sourceVideoTracks = try await asset.loadTracks(withMediaType: .video)
+            guard let sourceVideo = sourceVideoTracks.first else {
+                throw ExportError.missingVideoTrack
+            }
+
+            if sourceIndex == 0 {
+                compositionVideo.preferredTransform = try await sourceVideo.load(.preferredTransform)
+            }
+
+            let sourceAudio = try await asset.loadTracks(withMediaType: .audio).first
+            for segment in reelInput.highlightSegments {
+                let start = CMTime(seconds: Double(segment.startSecond), preferredTimescale: 600)
+                let endInclusive = CMTime(seconds: Double(segment.endSecond + 1), preferredTimescale: 600)
+                let clampedStart = CMTimeMaximum(.zero, CMTimeMinimum(start, duration))
+                let clampedEnd = CMTimeMaximum(clampedStart, CMTimeMinimum(endInclusive, duration))
+                let range = CMTimeRange(start: clampedStart, end: clampedEnd)
+                if range.duration <= .zero { continue }
+
+                let outputStart = cursor
+                try compositionVideo.insertTimeRange(range, of: sourceVideo, at: cursor)
+                if let sourceAudio, let compositionAudio {
+                    try compositionAudio.insertTimeRange(range, of: sourceAudio, at: cursor)
+                }
+
+                cursor = cursor + range.duration
+                timelineSegments.append(
+                    HighlightTimelineSegment(
+                        outputStartSeconds: outputStart.seconds,
+                        outputEndSeconds: cursor.seconds,
+                        sourceStartSeconds: Double(segment.startSecond),
+                        sampleSourceIndex: sourceIndex
+                    )
+                )
+
+                if timelineSegments.count.isMultiple(of: 24) {
+                    await Task.yield()
+                }
+            }
+
+            await Task.yield()
+        }
+
+        if cursor <= .zero {
+            throw ExportError.noHighlightsSelected
+        }
+
+        guard let session = AVAssetExportSession(asset: composition, presetName: AVAssetExportPresetHighestQuality) else {
+            throw ExportError.exportSessionUnavailable
+        }
+
+        session.shouldOptimizeForNetworkUse = false
+        let outputType: AVFileType = session.supportedFileTypes.contains(.mp4)
+            ? .mp4
+            : (session.supportedFileTypes.first ?? .mp4)
+
+        session.videoComposition = try await buildHighlightOverlayComposition(
+            asset: composition,
+            timelineSegments: timelineSegments,
+            sampleSources: sampleSources
+        )
+
+        try await export(session, to: outputURL, as: outputType, onProgress: onProgress)
+    }
+
+    func buildHighlightOverlayComposition(
+        asset: AVAsset,
+        timelineSegments: [HighlightTimelineSegment],
+        sampleSources: [[Int: OverlayTelemetrySample]]
+    ) async throws -> AVVideoComposition {
+        try await AVVideoComposition.videoComposition(with: asset, applyingCIFiltersWithHandler: { request in
+            let sourceImage = request.sourceImage
+            let outputSeconds = request.compositionTime.seconds
+
+            guard let mapped = OverlayRenderer.mapSourceSeconds(
+                forOutputSeconds: outputSeconds,
+                timelineSegments: timelineSegments
+            ),
+            mapped.sampleSourceIndex >= 0,
+            mapped.sampleSourceIndex < sampleSources.count,
+            let sample = OverlayRenderer.renderSampleAtSourceSeconds(
+                mapped.sourceSeconds,
+                from: sampleSources[mapped.sampleSourceIndex]
+            )
+            else {
+                request.finish(with: sourceImage, context: nil)
+                return
+            }
+
+            guard let hud = OverlayRenderer.renderOverlayImage(sample: sample, extent: sourceImage.extent) else {
+                request.finish(with: sourceImage, context: nil)
+                return
+            }
+
+            request.finish(with: hud.composited(over: sourceImage), context: nil)
+        })
+    }
+
+    func export(
+        _ session: AVAssetExportSession,
+        to outputURL: URL,
+        as outputType: AVFileType,
+        onProgress: @escaping (Double) -> Void
+    ) async throws {
+        if FileManager.default.fileExists(atPath: outputURL.path) {
+            try FileManager.default.removeItem(at: outputURL)
+        }
+
+        onProgress(0)
+
+        let monitor = Task {
+            for await state in session.states(updateInterval: 0.2) {
+                if case let .exporting(progress) = state {
+                    await MainActor.run {
+                        onProgress(Double(progress.fractionCompleted))
+                    }
+                }
+            }
+        }
+
+        do {
+            try await session.export(to: outputURL, as: outputType)
+            onProgress(1)
+            monitor.cancel()
+        } catch {
+            monitor.cancel()
+            throw error
+        }
+    }
+
+    func buildOutputURL(
+        for input: URL,
+        mode: ProcessingMode,
+        outputTarget: OutputTarget,
+        isSingleInput: Bool,
+        usedOutputPaths: inout Set<String>
+    ) throws -> URL {
+        let outputURL: URL
+        switch outputTarget {
+        case let .singleFile(fileURL):
+            outputURL = fileURL
+        case let .folder(folderURL):
+            outputURL = outputPathService.uniqueOutputURL(
+                for: input,
+                mode: mode,
+                in: folderURL,
+                usedOutputPaths: &usedOutputPaths
+            )
+            return outputURL
+        }
+
+        if !isSingleInput {
+            usedOutputPaths.insert(outputURL.standardizedFileURL.path)
+        }
+        return outputURL
+    }
+
+    func buildHighlightsReelOutputURL(from outputTarget: OutputTarget) throws -> URL {
+        guard case let .singleFile(outputURL) = outputTarget else {
+            throw ExportError.unsupportedOutputType
+        }
+        if FileManager.default.fileExists(atPath: outputURL.path) {
+            try FileManager.default.removeItem(at: outputURL)
+        }
+        return outputURL
+    }
+
+    func defaultHighlightsReelOutputName(for inputs: [URL]) -> String {
+        if inputs.count == 1, let first = inputs.first {
+            return ProcessingMode.highlights.defaultOutputName(for: first)
+        }
+        return "highlights.reel.mp4"
+    }
+}

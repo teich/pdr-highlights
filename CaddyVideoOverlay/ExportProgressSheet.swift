@@ -1,0 +1,46 @@
+import SwiftUI
+
+struct ExportProgressSheet: View {
+    var viewModel: AppViewModel
+    @Binding var isPresented: Bool
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            Text(viewModel.isProcessing ? "Exporting" : (viewModel.completionSummary?.title ?? "Export"))
+                .font(.title3.weight(.semibold))
+
+            if let activeFileName = viewModel.activeFileName {
+                Text("Current: \(activeFileName)")
+                    .font(.subheadline)
+                    .foregroundStyle(.secondary)
+            }
+
+            ProgressView(value: viewModel.progress)
+            Text(viewModel.statusMessage)
+                .font(.subheadline)
+                .foregroundStyle(.secondary)
+
+            HStack {
+                if !viewModel.isProcessing,
+                   let summary = viewModel.completionSummary,
+                   !summary.outputURLs.isEmpty {
+                    Button("Show in Finder") {
+                        viewModel.revealInFinder(urls: summary.outputURLs)
+                    }
+                }
+
+                Spacer()
+
+                Button("OK") {
+                    isPresented = false
+                    viewModel.dismissCompletionAlert()
+                }
+                .keyboardShortcut(.defaultAction)
+                .disabled(viewModel.isProcessing)
+            }
+        }
+        .padding(20)
+        .frame(minWidth: 460)
+        .interactiveDismissDisabled(viewModel.isProcessing)
+    }
+}

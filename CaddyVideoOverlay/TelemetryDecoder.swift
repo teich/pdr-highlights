@@ -6,7 +6,7 @@ extension BasicTelemetryExtractionService {
         metadata: MetadataSummary,
         resolved: ResolvedChannels,
         maxPackets: Int
-    ) -> [Observation] {
+    ) -> [TelemetryObservation] {
         guard !packetRecords.isEmpty else { return [] }
 
         var wantedIDs = Set<UInt16>()
@@ -14,7 +14,7 @@ extension BasicTelemetryExtractionService {
             wantedIDs.insert(channelID)
         }
 
-        var observations: [Observation] = []
+        var observations: [TelemetryObservation] = []
         let fastest = max(UInt64(1), metadata.adcr.fastestIntervalTicks)
 
         for packet in packetRecords.prefix(maxPackets) {
@@ -56,7 +56,7 @@ extension BasicTelemetryExtractionService {
 
                         let calibrated = applyCalibration(channel: channel, raw: raw)
                         observations.append(
-                            Observation(
+                            TelemetryObservation(
                                 timestampTicks: mappedSampleTimestamp,
                                 channelID: channelDef.channelID,
                                 channelTag: channel.tag,
@@ -74,7 +74,7 @@ extension BasicTelemetryExtractionService {
         return observations
     }
 
-    nonisolated func buildFeatureBuckets(from observations: [Observation]) -> [Int: FeatureBucket] {
+    nonisolated func buildFeatureBuckets(from observations: [TelemetryObservation]) -> [Int: FeatureBucket] {
         var buckets: [Int: FeatureBucket] = [:]
 
         for obs in observations {
@@ -109,7 +109,7 @@ extension BasicTelemetryExtractionService {
         return buckets
     }
 
-    nonisolated func buildOverlaySamplesByDecisecond(observations: [Observation]) -> [Int: OverlayTelemetrySample] {
+    nonisolated func buildOverlaySamplesByDecisecond(observations: [TelemetryObservation]) -> [Int: OverlayTelemetrySample] {
         guard !observations.isEmpty else { return [:] }
 
         var partialByDecisecond: [Int: PartialOverlaySample] = [:]
@@ -298,7 +298,7 @@ struct ResolvedChannels {
     let summaryLines: [String]
 }
 
-struct Observation {
+struct TelemetryObservation {
     let timestampTicks: UInt64
     let channelID: UInt16
     let channelTag: String

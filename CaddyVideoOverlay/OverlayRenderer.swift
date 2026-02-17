@@ -1,0 +1,433 @@
+import AppKit
+import CoreImage
+import Foundation
+
+struct GForcePoint {
+    let latG: Double
+    let lonG: Double
+}
+
+struct OverlayRenderSample {
+    let telemetry: OverlayTelemetrySample
+    let gHistory: [GForcePoint]
+    let currentTotalG: Double
+    let heldPeakG: Double
+}
+
+struct MappedSourcePoint {
+    let sourceSeconds: Double
+    let sampleSourceIndex: Int
+}
+
+struct HighlightTimelineSegment {
+    let outputStartSeconds: Double
+    let outputEndSeconds: Double
+    let sourceStartSeconds: Double
+    let sampleSourceIndex: Int
+}
+
+enum OverlayRenderer {
+    static func mapSourceSeconds(
+        forOutputSeconds outputSeconds: Double,
+        timelineSegments: [HighlightTimelineSegment]
+    ) -> MappedSourcePoint? {
+        for segment in timelineSegments {
+            if outputSeconds >= segment.outputStartSeconds, outputSeconds < segment.outputEndSeconds {
+                let offset = max(0, outputSeconds - segment.outputStartSeconds)
+                return MappedSourcePoint(
+                    sourceSeconds: segment.sourceStartSeconds + offset,
+                    sampleSourceIndex: segment.sampleSourceIndex
+                )
+            }
+        }
+        return nil
+    }
+
+    static func renderSampleAtSourceSeconds(
+        _ sourceSeconds: Double,
+        from samplesByDecisecond: [Int: OverlayTelemetrySample]
+    ) -> OverlayRenderSample? {
+        let scaled = max(0, sourceSeconds * 10.0)
+        let lowerTick = Int(floor(scaled))
+        let upperTick = lowerTick + 1
+        let t = scaled - Double(lowerTick)
+
+        let current: OverlayTelemetrySample
+        if let lower = samplesByDecisecond[lowerTick], let upper = samplesByDecisecond[upperTick] {
+            current = OverlayTelemetrySample(
+                speedMps: lower.speedMps + (upper.speedMps - lower.speedMps) * t,
+                throttle: lower.throttle + (upper.throttle - lower.throttle) * t,
+                brake: lower.brake + (upper.brake - lower.brake) * t,
+                rpm: lower.rpm + (upper.rpm - lower.rpm) * t,
+                latG: lower.latG + (upper.latG - lower.latG) * t,
+                lonG: lower.lonG + (upper.lonG - lower.lonG) * t,
+                steeringDeg: lower.steeringDeg + (upper.steeringDeg - lower.steeringDeg) * t
+            )
+        } else if let lower = samplesByDecisecond[lowerTick] {
+            current = lower
+        } else if let upper = samplesByDecisecond[upperTick] {
+            current = upper
+        } else {
+            return nil
+        }
+
+        let historyWindowTicks = 15
+        let historyStartTick = max(0, lowerTick - historyWindowTicks)
+        var historyPoints: [GForcePoint] = []
+        for tick in historyStartTick...lowerTick {
+            if let sample = samplesByDecisecond[tick] {
+                historyPoints.append(GForcePoint(latG: sample.latG, lonG: sample.lonG))
+            }
+        }
+
+        let currentPoint = GForcePoint(latG: current.latG, lonG: current.lonG)
+        historyPoints.append(currentPoint)
+
+        let currentTotalG = hypot(current.latG, current.lonG)
+        let holdWindowTicks = 5
+        let holdStartTick = max(0, lowerTick - holdWindowTicks)
+        var heldPeakG = currentTotalG
+        if holdStartTick <= lowerTick {
+            for tick in holdStartTick...lowerTick {
+                if let sample = samplesByDecisecond[tick] {
+                    heldPeakG = max(heldPeakG, hypot(sample.latG, sample.lonG))
+                }
+            }
+        }
+
+        return OverlayRenderSample(
+            telemetry: current,
+            gHistory: historyPoints,
+            currentTotalG: currentTotalG,
+            heldPeakG: heldPeakG
+        )
+    }
+
+    static func renderOverlayImage(sample: OverlayRenderSample, extent: CGRect) -> CIImage? {
+        let telemetry = sample.telemetry
+        let mph = max(0, telemetry.speedMps * 2.2369362921)
+        let rpm = max(0, telemetry.rpm)
+        let maxRPM = 7000.0
+        let rpmRatio = min(1, rpm / maxRPM)
+        let steeringDeg = min(540, max(-540, telemetry.steeringDeg))
+
+        let uiLeft: CGFloat = 26
+        let uiRight: CGFloat = extent.width - 26
+        let topY = extent.height - 26
+        let bottomY: CGFloat = 26
+
+        var hud = CIImage.empty()
+
+        // Top-right brake and throttle bars.
+        let meterW: CGFloat = 90
+        let meterH: CGFloat = 14
+        let meterGap: CGFloat = 6
+        let meterX = uiRight - meterW - 12
+        let topStackY = topY - 170
+        for i in 0..<5 {
+            let y = topStackY + CGFloat(i) * (meterH + meterGap)
+            let brkBg = CIImage(color: CIColor(red: 0.4, green: 0.1, blue: 0.1, alpha: 0.35))
+                .cropped(to: CGRect(x: meterX - meterW - 12, y: y, width: meterW, height: meterH))
+            let thrBg = CIImage(color: CIColor(red: 0.1, green: 0.4, blue: 0.1, alpha: 0.35))
+                .cropped(to: CGRect(x: meterX, y: y, width: meterW, height: meterH))
+            hud = brkBg.composited(over: hud)
+            hud = thrBg.composited(over: hud)
+
+            let brkLevel = telemetry.brake * 5.0
+            if brkLevel > Double(i) {
+                let alpha = CGFloat(min(1.0, brkLevel - Double(i)))
+                let fill = CIImage(color: CIColor(red: 0.95, green: 0.18, blue: 0.12, alpha: alpha))
+                    .cropped(to: CGRect(x: meterX - meterW - 12, y: y, width: meterW, height: meterH))
+                hud = fill.composited(over: hud)
+            }
+
+            let thrLevel = telemetry.throttle * 5.0
+            if thrLevel > Double(i) {
+                let alpha = CGFloat(min(1.0, thrLevel - Double(i)))
+                let fill = CIImage(color: CIColor(red: 0.12, green: 0.85, blue: 0.25, alpha: alpha))
+                    .cropped(to: CGRect(x: meterX, y: y, width: meterW, height: meterH))
+                hud = fill.composited(over: hud)
+            }
+        }
+
+        // Center speed.
+        if let speedShadow = attributedImage(
+            text: String(format: "%.0f", mph),
+            font: NSFont.monospacedDigitSystemFont(ofSize: 120, weight: .bold),
+            color: NSColor.black.withAlphaComponent(0.75),
+            alignment: .center
+        ) {
+            let x = (extent.width - speedShadow.extent.width) / 2 + 2
+            let y = topY - 170 - 2
+            hud = speedShadow.transformed(by: CGAffineTransform(translationX: x, y: y)).composited(over: hud)
+        }
+        if let speedNumber = attributedImage(
+            text: String(format: "%.0f", mph),
+            font: NSFont.monospacedDigitSystemFont(ofSize: 120, weight: .bold),
+            color: .white,
+            alignment: .center
+        ) {
+            let x = (extent.width - speedNumber.extent.width) / 2
+            let y = topY - 170
+            hud = speedNumber.transformed(by: CGAffineTransform(translationX: x, y: y)).composited(over: hud)
+        }
+        if let speedUnit = attributedImage(
+            text: "MPH",
+            font: NSFont.monospacedSystemFont(ofSize: 34, weight: .medium),
+            color: NSColor.white.withAlphaComponent(0.92),
+            alignment: .center
+        ) {
+            let x = (extent.width - speedUnit.extent.width) / 2
+            let y = topY - 230
+            hud = speedUnit.transformed(by: CGAffineTransform(translationX: x, y: y)).composited(over: hud)
+        }
+
+        // Left G-force XY circle.
+        let gPanel = CGRect(x: uiLeft, y: bottomY + 14, width: 190, height: 190)
+        let gDialSize = CGSize(width: 170, height: 128)
+        let gDialOrigin = CGPoint(x: gPanel.minX + 10, y: gPanel.minY + 56)
+        let gDialCenter = CGPoint(
+            x: gDialOrigin.x + gDialSize.width * 0.5,
+            y: gDialOrigin.y + gDialSize.height * 0.54
+        )
+        let gDialRadius = min(gDialSize.width, gDialSize.height) * 0.36
+        if let gDial = renderGForceDial(
+            latG: telemetry.latG,
+            lonG: telemetry.lonG,
+            history: sample.gHistory,
+            size: gDialSize
+        ) {
+            let gImage = gDial.transformed(by: CGAffineTransform(translationX: gDialOrigin.x, y: gDialOrigin.y))
+            hud = gImage.composited(over: hud)
+        }
+
+        let rightG = max(0, telemetry.latG)
+        let leftG = max(0, -telemetry.latG)
+        let downG = max(0, telemetry.lonG)
+        let upG = max(0, -telemetry.lonG)
+        let cardinalOffset = gDialRadius + 14
+        let cardinalYOffset: CGFloat = -6
+        let cardinalFont = NSFont.monospacedDigitSystemFont(ofSize: 13, weight: .semibold)
+        let cardinalValues: [(CGPoint, Double)] = [
+            (CGPoint(x: gDialCenter.x, y: gDialCenter.y + cardinalOffset + cardinalYOffset), upG),
+            (CGPoint(x: gDialCenter.x + cardinalOffset, y: gDialCenter.y + cardinalYOffset), rightG),
+            (CGPoint(x: gDialCenter.x, y: gDialCenter.y - cardinalOffset + cardinalYOffset), downG),
+            (CGPoint(x: gDialCenter.x - cardinalOffset, y: gDialCenter.y + cardinalYOffset), leftG)
+        ]
+        for (center, value) in cardinalValues {
+            if let cardinal = attributedImage(
+                text: String(format: "%0.1f", value),
+                font: cardinalFont,
+                color: gForceColor(for: value, alpha: 0.90),
+                alignment: .center
+            ) {
+                let x = center.x - cardinal.extent.width / 2
+                let y = center.y - cardinal.extent.height / 2
+                hud = cardinal.transformed(by: CGAffineTransform(translationX: x, y: y)).composited(over: hud)
+            }
+        }
+
+        if let gTotal = attributedImage(
+            text: String(format: "%0.2f G", sample.heldPeakG),
+            font: NSFont.monospacedDigitSystemFont(ofSize: 30, weight: .semibold),
+            color: gForceColor(for: sample.heldPeakG, alpha: 0.95),
+            alignment: .center
+        ) {
+            let x = gPanel.midX - (gTotal.extent.width / 2)
+            hud = gTotal.transformed(by: CGAffineTransform(translationX: x, y: gPanel.minY + 8)).composited(over: hud)
+        }
+
+        // Right steering block.
+        let sPanel = CGRect(x: uiRight - 230, y: bottomY + 14, width: 230, height: 132)
+        let sBg = CIImage(color: CIColor(red: 0, green: 0, blue: 0, alpha: 0.40)).cropped(to: sPanel)
+        hud = sBg.composited(over: hud)
+        if let sTitle = attributedImage(
+            text: "STEER",
+            font: NSFont.monospacedSystemFont(ofSize: 20, weight: .semibold),
+            color: .white,
+            alignment: .left
+        ) {
+            hud = sTitle.transformed(by: CGAffineTransform(translationX: sPanel.minX + 10, y: sPanel.maxY - 34)).composited(over: hud)
+        }
+        if let sValue = attributedImage(
+            text: String(format: "%+0.0f°", steeringDeg),
+            font: NSFont.monospacedDigitSystemFont(ofSize: 56, weight: .bold),
+            color: .white,
+            alignment: .left
+        ) {
+            hud = sValue.transformed(by: CGAffineTransform(translationX: sPanel.minX + 10, y: sPanel.minY + 26)).composited(over: hud)
+        }
+
+        // Bottom RPM bar.
+        let rpmBar = CGRect(x: extent.width * 0.22, y: bottomY + 0, width: extent.width * 0.56, height: 52)
+        let rpmBg = CIImage(color: CIColor(red: 0.03, green: 0.03, blue: 0.04, alpha: 0.84)).cropped(to: rpmBar)
+        hud = rpmBg.composited(over: hud)
+        let zone1 = CIImage(color: CIColor(red: 0.34, green: 0.78, blue: 0.97, alpha: 0.88))
+            .cropped(to: CGRect(x: rpmBar.minX, y: rpmBar.minY, width: rpmBar.width * 0.58, height: rpmBar.height))
+        let zone2 = CIImage(color: CIColor(red: 0.16, green: 0.30, blue: 0.38, alpha: 0.92))
+            .cropped(to: CGRect(x: rpmBar.minX + rpmBar.width * 0.58, y: rpmBar.minY, width: rpmBar.width * 0.20, height: rpmBar.height))
+        let zone3 = CIImage(color: CIColor(red: 0.45, green: 0.42, blue: 0.08, alpha: 0.92))
+            .cropped(to: CGRect(x: rpmBar.minX + rpmBar.width * 0.78, y: rpmBar.minY, width: rpmBar.width * 0.12, height: rpmBar.height))
+        let zone4 = CIImage(color: CIColor(red: 0.82, green: 0.18, blue: 0.12, alpha: 0.95))
+            .cropped(to: CGRect(x: rpmBar.minX + rpmBar.width * 0.90, y: rpmBar.minY, width: rpmBar.width * 0.10, height: rpmBar.height))
+        hud = zone1.composited(over: hud)
+        hud = zone2.composited(over: hud)
+        hud = zone3.composited(over: hud)
+        hud = zone4.composited(over: hud)
+        let segmentCount = 14
+        for i in 0...segmentCount {
+            let x = rpmBar.minX + (rpmBar.width * CGFloat(i) / CGFloat(segmentCount))
+            let tick = CIImage(color: CIColor(red: 0, green: 0, blue: 0, alpha: 0.55))
+                .cropped(to: CGRect(x: x - 1, y: rpmBar.minY, width: 2, height: rpmBar.height))
+            hud = tick.composited(over: hud)
+        }
+        let markerX = rpmBar.minX + rpmBar.width * CGFloat(rpmRatio)
+        let marker = CIImage(color: CIColor(red: 1, green: 1, blue: 1, alpha: 0.95))
+            .cropped(to: CGRect(x: markerX - 1.5, y: rpmBar.minY - 3, width: 3, height: rpmBar.height + 6))
+        hud = marker.composited(over: hud)
+        for n in 0...7 {
+            if let tickLabel = attributedImage(
+                text: "\(n)",
+                font: NSFont.monospacedDigitSystemFont(ofSize: 16, weight: .semibold),
+                color: n >= 6 ? NSColor.systemRed : NSColor.white.withAlphaComponent(0.9),
+                alignment: .center
+            ) {
+                let x = rpmBar.minX + (rpmBar.width * CGFloat(n) / 7.0) - (tickLabel.extent.width / 2)
+                let y = rpmBar.minY - 24
+                hud = tickLabel.transformed(by: CGAffineTransform(translationX: x, y: y)).composited(over: hud)
+            }
+        }
+
+        if let rpmLabel = attributedImage(
+            text: String(format: "RPM %.0f", rpm),
+            font: NSFont.monospacedDigitSystemFont(ofSize: 30, weight: .semibold),
+            color: .white,
+            alignment: .center
+        ) {
+            let x = rpmBar.midX - rpmLabel.extent.width / 2
+            let y = rpmBar.maxY + 10
+            hud = rpmLabel.transformed(by: CGAffineTransform(translationX: x, y: y)).composited(over: hud)
+        }
+
+        return hud
+    }
+
+    static func attributedImage(
+        text: String,
+        font: NSFont,
+        color: NSColor,
+        alignment: NSTextAlignment
+    ) -> CIImage? {
+        let paragraph = NSMutableParagraphStyle()
+        paragraph.alignment = alignment
+        let attrs: [NSAttributedString.Key: Any] = [
+            .font: font,
+            .foregroundColor: color,
+            .paragraphStyle: paragraph
+        ]
+        let attributed = NSAttributedString(string: text, attributes: attrs)
+        guard let filter = CIFilter(name: "CIAttributedTextImageGenerator") else { return nil }
+        filter.setValue(attributed, forKey: "inputText")
+        filter.setValue(1.0, forKey: "inputScaleFactor")
+        return filter.outputImage
+    }
+
+    static func gForceColor(for gValue: Double, alpha: CGFloat) -> NSColor {
+        if gValue > 0.9 {
+            return NSColor(red: 0.96, green: 0.24, blue: 0.18, alpha: alpha)
+        }
+        if gValue > 0.75 {
+            return NSColor(red: 1.00, green: 0.85, blue: 0.22, alpha: alpha)
+        }
+        return NSColor.white.withAlphaComponent(alpha)
+    }
+
+    static func renderGForceDial(
+        latG: Double,
+        lonG: Double,
+        history: [GForcePoint],
+        size: CGSize
+    ) -> CIImage? {
+        let width = Int(size.width)
+        let height = Int(size.height)
+        guard width > 0, height > 0 else { return nil }
+
+        let bytesPerPixel = 4
+        let bytesPerRow = bytesPerPixel * width
+        var data = [UInt8](repeating: 0, count: bytesPerRow * height)
+
+        guard let ctx = CGContext(
+            data: &data,
+            width: width,
+            height: height,
+            bitsPerComponent: 8,
+            bytesPerRow: bytesPerRow,
+            space: CGColorSpaceCreateDeviceRGB(),
+            bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+        ) else {
+            return nil
+        }
+
+        ctx.translateBy(x: 0, y: CGFloat(height))
+        ctx.scaleBy(x: 1, y: -1)
+
+        let center = CGPoint(x: size.width * 0.5, y: size.height * 0.54)
+        let radius: CGFloat = min(size.width, size.height) * 0.36
+        let disc = CGRect(x: center.x - radius, y: center.y - radius, width: radius * 2, height: radius * 2)
+
+        ctx.setFillColor(CGColor(red: 0, green: 0, blue: 0, alpha: 0.98))
+        ctx.fillEllipse(in: disc)
+
+        ctx.setStrokeColor(CGColor(red: 1, green: 1, blue: 1, alpha: 0.45))
+        ctx.setLineWidth(1.5)
+        ctx.strokeEllipse(in: disc)
+
+        let midInset = radius * 0.48
+        ctx.setLineWidth(1.0)
+        ctx.setStrokeColor(CGColor(red: 1, green: 1, blue: 1, alpha: 0.24))
+        ctx.strokeEllipse(in: disc.insetBy(dx: midInset, dy: midInset))
+
+        ctx.beginPath()
+        ctx.move(to: CGPoint(x: center.x - radius, y: center.y))
+        ctx.addLine(to: CGPoint(x: center.x + radius, y: center.y))
+        ctx.move(to: CGPoint(x: center.x, y: center.y - radius))
+        ctx.addLine(to: CGPoint(x: center.x, y: center.y + radius))
+        ctx.setLineWidth(1)
+        ctx.setStrokeColor(CGColor(red: 1, green: 1, blue: 1, alpha: 0.22))
+        ctx.strokePath()
+
+        let maxDisplayG = 1.0
+        if history.count > 1 {
+            let bounded = history.suffix(24)
+            let count = bounded.count
+            for (index, point) in bounded.enumerated() {
+                let px = center.x + CGFloat(min(max(point.latG, -maxDisplayG), maxDisplayG) / maxDisplayG) * radius
+                let py = center.y - CGFloat(min(max(point.lonG, -maxDisplayG), maxDisplayG) / maxDisplayG) * radius
+                let progress = CGFloat(index + 1) / CGFloat(max(1, count))
+                let alpha = 0.08 + progress * 0.34
+                let dotRadius = 2.4 + progress * 1.6
+                let trail = CGRect(
+                    x: px - dotRadius,
+                    y: py - dotRadius,
+                    width: dotRadius * 2,
+                    height: dotRadius * 2
+                )
+                ctx.setFillColor(CGColor(red: 1.0, green: 0.84, blue: 0.2, alpha: alpha))
+                ctx.fillEllipse(in: trail)
+            }
+        }
+
+        let px = center.x + CGFloat(min(max(latG, -maxDisplayG), maxDisplayG) / maxDisplayG) * radius
+        let py = center.y - CGFloat(min(max(lonG, -maxDisplayG), maxDisplayG) / maxDisplayG) * radius
+        let halo = CGRect(x: px - 7.0, y: py - 7.0, width: 14, height: 14)
+        let dot = CGRect(x: px - 3.8, y: py - 3.8, width: 7.6, height: 7.6)
+
+        ctx.setFillColor(CGColor(red: 1.0, green: 0.84, blue: 0.2, alpha: 0.65))
+        ctx.fillEllipse(in: halo)
+        ctx.setFillColor(CGColor(red: 1.0, green: 0.93, blue: 0.35, alpha: 0.98))
+        ctx.fillEllipse(in: dot)
+
+        guard let cg = ctx.makeImage() else { return nil }
+        return CIImage(cgImage: cg)
+    }
+}
