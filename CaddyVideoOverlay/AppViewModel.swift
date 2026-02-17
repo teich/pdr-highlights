@@ -2,6 +2,7 @@ import AVFoundation
 import AppKit
 import Foundation
 import Observation
+import SwiftUI
 
 @Observable
 @MainActor
@@ -201,7 +202,9 @@ final class AppViewModel {
             newlyAddedPaths.append(key)
         }
 
-        droppedFiles = merged.values.sorted { $0.url.lastPathComponent < $1.url.lastPathComponent }
+        withAnimation(.spring()) {
+            droppedFiles = merged.values.sorted { $0.url.lastPathComponent < $1.url.lastPathComponent }
+        }
         if selectedFilePathKeys.isEmpty {
             selectedFilePathKeys = Set(droppedFiles.map(\.pathKey))
         } else {
@@ -277,11 +280,45 @@ final class AppViewModel {
         revealInFinder(urls: [file.url])
     }
 
+    func chooseAndAddFiles() {
+        let panel = NSOpenPanel()
+        panel.canChooseFiles = true
+        panel.canChooseDirectories = true
+        panel.allowsMultipleSelection = true
+        panel.canCreateDirectories = false
+        panel.allowedContentTypes = [.mpeg4Movie]
+        guard panel.runModal() == .OK else { return }
+        addDroppedURLs(panel.urls)
+    }
+
+    func selectAll() {
+        setSelectedFilePathKeys(Set(droppedFiles.map(\.pathKey)))
+    }
+
+    func deselectAll() {
+        setSelectedFilePathKeys([])
+    }
+
+    func removeSelectedFiles() {
+        guard !isProcessing else { return }
+        let keys = Array(selectedFilePathKeys)
+        for key in keys {
+            cancelWork(for: key)
+        }
+        withAnimation(.spring()) {
+            droppedFiles.removeAll { keys.contains($0.pathKey) }
+            selectedFilePathKeys.subtract(keys)
+        }
+        updateReadyStatus()
+    }
+
     func removeFile(pathKey: String) {
         guard !isProcessing else { return }
         cancelWork(for: pathKey)
-        droppedFiles.removeAll { $0.pathKey == pathKey }
-        selectedFilePathKeys.remove(pathKey)
+        withAnimation(.spring()) {
+            droppedFiles.removeAll { $0.pathKey == pathKey }
+            selectedFilePathKeys.remove(pathKey)
+        }
         updateReadyStatus()
     }
 
@@ -307,10 +344,12 @@ final class AppViewModel {
         pendingHighlightPreviewPaths.removeAll()
         activeQuickScans = 0
         activeHighlightPreviews = 0
-        droppedFiles.removeAll()
-        selectedFilePathKeys.removeAll()
-        highlightPreviewSegmentsByPath.removeAll()
-        thumbnailByPath.removeAll()
+        withAnimation(.spring()) {
+            droppedFiles.removeAll()
+            selectedFilePathKeys.removeAll()
+            highlightPreviewSegmentsByPath.removeAll()
+            thumbnailByPath.removeAll()
+        }
         progress = 0
         activeFileName = nil
         highlightSegmentLines = []
@@ -391,7 +430,9 @@ final class AppViewModel {
 
     private func setQuickScanStatus(for pathKey: String, status: QuickScanStatus) {
         guard let index = droppedFiles.firstIndex(where: { $0.pathKey == pathKey }) else { return }
-        droppedFiles[index].quickScanStatus = status
+        withAnimation(.easeInOut(duration: 0.3)) {
+            droppedFiles[index].quickScanStatus = status
+        }
     }
 
     private func enqueueHighlightPreview(for pathKey: String) {

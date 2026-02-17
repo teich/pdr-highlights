@@ -70,6 +70,7 @@ struct DetailPaneView: View {
                             }
                             .buttonStyle(.plain)
                             .offset(x: proxy.size.width * bar.startRatio, y: 0)
+                            .accessibilityLabel("Highlight \(index + 1), starts at \(bar.segment.startSecond) seconds")
                         }
                     }
                 }
@@ -111,8 +112,10 @@ struct DetailPaneView: View {
                             .labelsHidden()
                             .frame(width: 220, alignment: .leading)
                         }
+                        .transition(.move(edge: .top).combined(with: .opacity))
                     }
                 }
+                .animation(.easeInOut, value: viewModel.selectedMode)
 
                 Spacer()
 
@@ -126,6 +129,7 @@ struct DetailPaneView: View {
                 .padding(.vertical, 6)
                 .keyboardShortcut(.defaultAction)
                 .disabled(viewModel.selectedFileCount == 0 || viewModel.isProcessing)
+                .accessibilityHint("Export selected files with the chosen mode")
             }
             .padding(.vertical, 2)
         }

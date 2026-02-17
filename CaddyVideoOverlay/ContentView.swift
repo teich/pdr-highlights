@@ -2,7 +2,7 @@ import AVKit
 import SwiftUI
 
 struct ContentView: View {
-    @State private var viewModel = AppViewModel()
+    var viewModel: AppViewModel
     @State private var tableSelection: Set<String> = []
     @State private var previewPlayer: AVPlayer?
     @State private var previewPathKey: String?
@@ -163,6 +163,6 @@ struct ContentView: View {
 
 struct ContentView_Previews: PreviewProvider {
     static var previews: some View {
-        ContentView()
+        ContentView(viewModel: AppViewModel())
     }
 }

@@ -16,6 +16,7 @@ struct ExportProgressSheet: View {
             }
 
             ProgressView(value: viewModel.progress)
+                .accessibilityValue(String(format: "%.0f percent", viewModel.progress * 100))
             Text(viewModel.statusMessage)
                 .font(.subheadline)
                 .foregroundStyle(.secondary)

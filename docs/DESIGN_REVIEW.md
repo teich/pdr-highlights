@@ -83,6 +83,21 @@ DroppedFileItem, QuickScanStatus, ExportError, etc. crammed into a 1,588-line fi
 - [x] P0-3: Extract DetailPaneView from ContentView (143 lines)
 - [x] P0-3: Extract ExportProgressSheet from ContentView (46 lines)
 
+- [x] P1-4: Add spring animations on list mutations (add/remove/clear files)
+- [x] P1-4: Add easeInOut animation on scan status changes
+- [x] P1-4: Add transition on highlight filter picker appearance
+- [x] P1-4: Add scale+opacity transition on status badges
+- [x] P1-6: Add VoiceOver labels on sidebar checkbox buttons
+- [x] P1-6: Add VoiceOver labels on status badges
+- [x] P1-6: Add VoiceOver labels on highlight timeline bars
+- [x] P1-6: Add accessibility hint on export button
+- [x] P1-6: Add accessibility value on export progress bar
+- [x] P1-7: Add ⌘O keyboard shortcut (Add Files)
+- [x] P1-7: Add ⌘A / ⌘⇧A keyboard shortcuts (Select All / Deselect All)
+- [x] P1-7: Add ⌘⌫ keyboard shortcut (Remove Selected)
+- [x] P1-16: Add File menu with Add Files command
+- [x] P1-16: Add Edit menu with Select All, Deselect All, Remove Selected
+
 ### Results
 - AppViewModel: 1,588 → 727 lines (54% reduction)
 - ContentView: 557 → 168 lines (70% reduction)

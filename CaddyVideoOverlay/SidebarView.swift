@@ -1,7 +1,5 @@
 import AppKit
 import SwiftUI
-import UniformTypeIdentifiers
-
 struct SidebarView: View {
     var viewModel: AppViewModel
     @Binding var tableSelection: Set<String>
@@ -86,6 +84,7 @@ struct SidebarView: View {
             }
             .buttonStyle(.plain)
             .frame(width: 24, height: 40, alignment: .center)
+            .accessibilityLabel(viewModel.selectedFilePathKeys.contains(file.pathKey) ? "Deselect \(file.fileName)" : "Select \(file.fileName)")
 
             Group {
                 if let thumbnail = viewModel.thumbnailByPath[file.pathKey] {
@@ -117,6 +116,8 @@ struct SidebarView: View {
                         .foregroundStyle(.secondary)
                     if let status = statusBadgeModel(for: file.quickScanStatus) {
                         statusBadge(label: status.label, tint: status.tint)
+                            .accessibilityLabel("Status: \(status.label)")
+                            .transition(.opacity.combined(with: .scale))
                     }
                 }
                 .font(.subheadline)
@@ -158,15 +159,7 @@ struct SidebarView: View {
     }
 
     private func chooseFiles() {
-        let panel = NSOpenPanel()
-        panel.canChooseFiles = true
-        panel.canChooseDirectories = true
-        panel.allowsMultipleSelection = true
-        panel.canCreateDirectories = false
-        panel.allowedContentTypes = [.mpeg4Movie]
-
-        guard panel.runModal() == .OK else { return }
-        viewModel.addDroppedURLs(panel.urls)
+        viewModel.chooseAndAddFiles()
     }
 
     private func statusBadge(label: String, tint: Color) -> some View {
