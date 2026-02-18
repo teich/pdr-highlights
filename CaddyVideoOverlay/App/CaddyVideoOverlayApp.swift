@@ -47,5 +47,9 @@ struct CaddyVideoOverlayApp: App {
                 .disabled(viewModel.selectedFilePathKeys.isEmpty || viewModel.isProcessing)
             }
         }
+
+        Settings {
+            OverlayTimingSettingsView(viewModel: viewModel)
+        }
     }
 }

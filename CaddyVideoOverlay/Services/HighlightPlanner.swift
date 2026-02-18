@@ -59,6 +59,30 @@ extension BasicTelemetryExtractionService {
         var prevBrake = 0.0
         var prevSpeed = buckets.first?.speedMaxMps ?? 0.0
 
+        var wotFlags = Array(repeating: false, count: buckets.count)
+        var hardPullFlags = Array(repeating: false, count: buckets.count)
+        var wotRunLengths = Array(repeating: 0, count: buckets.count)
+        var hardPullRunLengths = Array(repeating: 0, count: buckets.count)
+        var wotRun = 0
+        var hardPullRun = 0
+        for index in buckets.indices {
+            let b = buckets[index]
+            let speedDelta = max(0.0, b.speedMaxMps - prevSpeed)
+            let isWOT = b.throttleMax >= tuning.wotThrottleThreshold && b.brakeMax <= tuning.wotBrakeThreshold
+            let isHardPull =
+                b.throttleMax >= tuning.hardPullThrottleThreshold &&
+                b.brakeMax <= tuning.hardPullBrakeThreshold &&
+                speedDelta >= tuning.hardPullSpeedDeltaMps
+            wotFlags[index] = isWOT
+            hardPullFlags[index] = isHardPull
+            wotRun = isWOT ? (wotRun + 1) : 0
+            hardPullRun = isHardPull ? (hardPullRun + 1) : 0
+            wotRunLengths[index] = wotRun
+            hardPullRunLengths[index] = hardPullRun
+            prevSpeed = b.speedMaxMps
+        }
+        prevSpeed = buckets.first?.speedMaxMps ?? 0.0
+
         for index in buckets.indices {
             let b = buckets[index]
             let g = gValues[index]
@@ -76,7 +100,7 @@ extension BasicTelemetryExtractionService {
                 0.32 * max(0.0, Double(latRunLengths[index] - 1)) +
                 0.95 * max(0.0, controlsDelta - 0.04) +
                 1.1 * b.brakeMax +
-                0.75 * max(0.0, b.throttleMax - tBase) +
+                1.35 * max(0.0, b.throttleMax - tBase) +
                 0.7 * max(0.0, b.rpmMax - rpmBase) / max(1.0, rpmBase)
 
             // Explicitly boost clean power pulls (high throttle, low brake, rising speed).
@@ -84,6 +108,16 @@ extension BasicTelemetryExtractionService {
                 score += 0.9 * (b.throttleMax - 0.88)
                 score += 1.35 * max(0.0, speedDelta - 0.35)
                 score += 0.4 * max(0.0, b.rpmMax - rpmBase) / max(1.0, rpmBase)
+            }
+
+            if wotFlags[index] {
+                score += 0.9
+                score += 0.4 * max(0.0, Double(wotRunLengths[index] - 1))
+            }
+
+            if hardPullFlags[index] {
+                score += 0.75
+                score += 0.35 * max(0.0, Double(hardPullRunLengths[index] - 1))
             }
 
             if b.throttleMax < 0.15 && b.brakeMax < 0.05 && controlsDelta < 0.03 {
@@ -134,7 +168,10 @@ extension BasicTelemetryExtractionService {
             seedRuns.append((start: start, end: scores.count - 1))
         }
 
-        var expandedRuns: [(start: Int, end: Int)] = seedRuns.map { run in
+        let forcedRuns = detectForcedHighlightRuns(buckets: buckets, tuning: tuning)
+        let allRuns = seedRuns + forcedRuns
+
+        var expandedRuns: [(start: Int, end: Int)] = allRuns.map { run in
             (
                 start: max(0, run.start - tuning.leadInSeconds),
                 end: min(scores.count - 1, run.end + tuning.tailSeconds)
@@ -159,7 +196,10 @@ extension BasicTelemetryExtractionService {
             let scoreSum = slice.reduce(0, +)
             let avgScore = scoreSum / Double(duration)
             let peakScore = slice.max() ?? 0
-            guard avgScore >= tuning.minimumAverageSegmentScore else { return nil }
+            let isForced = overlapsAny(run: run, forcedRuns: forcedRuns)
+            if !isForced, avgScore < tuning.minimumAverageSegmentScore {
+                return nil
+            }
 
             let latSlice = buckets[run.start...run.end].map(\.bucket.latAbsMaxG)
             let latPeakG = latSlice.max() ?? 0
@@ -169,7 +209,9 @@ extension BasicTelemetryExtractionService {
                     count += 1
                 }
             }
-            guard latSustainSeconds >= tuning.minimumLateralSustainSeconds else { return nil }
+            if !isForced, latSustainSeconds < tuning.minimumLateralSustainSeconds {
+                return nil
+            }
 
             let startSecond = buckets[run.start].second
             let endSecond = buckets[run.end].second
@@ -183,11 +225,15 @@ extension BasicTelemetryExtractionService {
                 peakScore: peakScore,
                 latPeakG: latPeakG,
                 latAverageG: latAverageG,
-                latSustainSeconds: latSustainSeconds
+                latSustainSeconds: latSustainSeconds,
+                isForced: isForced
             )
         }
 
         scoredSegments.sort {
+            if $0.isForced != $1.isForced {
+                return $0.isForced && !$1.isForced
+            }
             if $0.totalScore == $1.totalScore {
                 return $0.startSecond < $1.startSecond
             }
@@ -197,8 +243,10 @@ extension BasicTelemetryExtractionService {
         var selected: [HighlightSegment] = []
         var usedBudget = 0
         for segment in scoredSegments {
-            if selected.count >= tuning.maximumSegments { break }
-            if usedBudget + segment.durationSeconds > tuning.budgetSeconds, !selected.isEmpty { continue }
+            if !segment.isForced {
+                if selected.count >= tuning.maximumSegments { break }
+                if usedBudget + segment.durationSeconds > tuning.budgetSeconds, !selected.isEmpty { continue }
+            }
             selected.append(segment)
             usedBudget += segment.durationSeconds
         }
@@ -212,7 +260,7 @@ extension BasicTelemetryExtractionService {
         }
 
         var lines: [String] = []
-        lines.append("seg start end dur sum avg peak latpk latav latsus")
+        lines.append("seg start end dur sum avg peak latpk latav latsus forced")
 
         for (index, segment) in segments.enumerated() {
             lines.append(
@@ -229,6 +277,7 @@ extension BasicTelemetryExtractionService {
                     segment.latAverageG,
                     segment.latSustainSeconds
                 )
+                + " " + (segment.isForced ? "yes" : "no")
             )
         }
 
@@ -255,6 +304,73 @@ extension BasicTelemetryExtractionService {
         return output
     }
 
+    nonisolated func detectForcedHighlightRuns(
+        buckets: [TimestampedFeatureBucket],
+        tuning: HighlightTuning
+    ) -> [(start: Int, end: Int)] {
+        guard !buckets.isEmpty else { return [] }
+
+        let wotRuns = detectRuns(
+            buckets: buckets,
+            minimumRunLengthSeconds: tuning.minimumForcedWOTRunSeconds
+        ) { bucket, _ in
+            bucket.throttleMax >= tuning.wotThrottleThreshold &&
+            bucket.brakeMax <= tuning.wotBrakeThreshold
+        }
+
+        let hardPullRuns = detectRuns(
+            buckets: buckets,
+            minimumRunLengthSeconds: tuning.minimumHardPullRunSeconds
+        ) { bucket, speedDelta in
+            bucket.throttleMax >= tuning.hardPullThrottleThreshold &&
+            bucket.brakeMax <= tuning.hardPullBrakeThreshold &&
+            speedDelta >= tuning.hardPullSpeedDeltaMps
+        }
+
+        return wotRuns + hardPullRuns
+    }
+
+    nonisolated func detectRuns(
+        buckets: [TimestampedFeatureBucket],
+        minimumRunLengthSeconds: Int,
+        predicate: (FeatureBucket, Double) -> Bool
+    ) -> [(start: Int, end: Int)] {
+        guard !buckets.isEmpty else { return [] }
+        var runs: [(start: Int, end: Int)] = []
+        var runStart: Int?
+        var previousSpeed = buckets[0].bucket.speedMaxMps
+
+        for index in buckets.indices {
+            let bucket = buckets[index].bucket
+            let speedDelta = max(0.0, bucket.speedMaxMps - previousSpeed)
+            let isActive = predicate(bucket, speedDelta)
+            if isActive {
+                if runStart == nil { runStart = index }
+            } else if let start = runStart {
+                if index - start >= minimumRunLengthSeconds {
+                    runs.append((start: start, end: index - 1))
+                }
+                runStart = nil
+            }
+            previousSpeed = bucket.speedMaxMps
+        }
+
+        if let start = runStart, buckets.count - start >= minimumRunLengthSeconds {
+            runs.append((start: start, end: buckets.count - 1))
+        }
+
+        return runs
+    }
+
+    nonisolated func overlapsAny(run: (start: Int, end: Int), forcedRuns: [(start: Int, end: Int)]) -> Bool {
+        for forced in forcedRuns {
+            if run.start <= forced.end && forced.start <= run.end {
+                return true
+            }
+        }
+        return false
+    }
+
     nonisolated func highlightTuning(for filterMode: HighlightFilterMode) -> HighlightTuning {
         switch filterMode {
         case .onlyBest:
@@ -273,7 +389,14 @@ extension BasicTelemetryExtractionService {
                 maximumSegments: 6,
                 budgetSeconds: 75,
                 minimumAverageSegmentScore: 1.15,
-                minimumLateralSustainSeconds: 2
+                minimumLateralSustainSeconds: 2,
+                wotThrottleThreshold: 0.98,
+                wotBrakeThreshold: 0.05,
+                minimumForcedWOTRunSeconds: 2,
+                hardPullThrottleThreshold: 0.86,
+                hardPullBrakeThreshold: 0.10,
+                hardPullSpeedDeltaMps: 0.70,
+                minimumHardPullRunSeconds: 2
             )
         case .maybeInteresting:
             return HighlightTuning(
@@ -291,7 +414,14 @@ extension BasicTelemetryExtractionService {
                 maximumSegments: 10,
                 budgetSeconds: 110,
                 minimumAverageSegmentScore: 0.60,
-                minimumLateralSustainSeconds: 1
+                minimumLateralSustainSeconds: 1,
+                wotThrottleThreshold: 0.96,
+                wotBrakeThreshold: 0.08,
+                minimumForcedWOTRunSeconds: 2,
+                hardPullThrottleThreshold: 0.80,
+                hardPullBrakeThreshold: 0.12,
+                hardPullSpeedDeltaMps: 0.55,
+                minimumHardPullRunSeconds: 2
             )
         }
     }
@@ -312,6 +442,7 @@ struct HighlightSegment {
     let latPeakG: Double
     let latAverageG: Double
     let latSustainSeconds: Int
+    let isForced: Bool
 }
 
 struct HighlightTuning {
@@ -330,4 +461,11 @@ struct HighlightTuning {
     let budgetSeconds: Int
     let minimumAverageSegmentScore: Double
     let minimumLateralSustainSeconds: Int
+    let wotThrottleThreshold: Double
+    let wotBrakeThreshold: Double
+    let minimumForcedWOTRunSeconds: Int
+    let hardPullThrottleThreshold: Double
+    let hardPullBrakeThreshold: Double
+    let hardPullSpeedDeltaMps: Double
+    let minimumHardPullRunSeconds: Int
 }

@@ -7,6 +7,11 @@ import SwiftUI
 @Observable
 @MainActor
 final class AppViewModel {
+    private enum PreferencesKey {
+        static let overlayTimeOffsetMilliseconds = "overlayTimeOffsetMilliseconds"
+        static let overlayTimingDebugHUDEnabled = "overlayTimingDebugHUDEnabled"
+    }
+
     var selectedMode: ProcessingMode = .highlights
     var selectedHighlightFilterMode: HighlightFilterMode = .onlyBest
     var droppedFiles: [DroppedFileItem] = []
@@ -18,6 +23,16 @@ final class AppViewModel {
     var highlightSegmentLines: [String] = []
     var highlightSegmentPreviewText = ""
     var selectedFilePathKeys: Set<String> = []
+    var overlayTimeOffsetMilliseconds: Double = 650 {
+        didSet {
+            UserDefaults.standard.set(overlayTimeOffsetMilliseconds, forKey: PreferencesKey.overlayTimeOffsetMilliseconds)
+        }
+    }
+    var isOverlayTimingDebugHUDEnabled = false {
+        didSet {
+            UserDefaults.standard.set(isOverlayTimingDebugHUDEnabled, forKey: PreferencesKey.overlayTimingDebugHUDEnabled)
+        }
+    }
     var completionSummary: ProcessingCompletionSummary?
     var isCompletionAlertPresented = false
     private(set) var highlightPreviewSegmentsByPath: [String: [PlannedSegment]] = [:]
@@ -54,6 +69,8 @@ final class AppViewModel {
     init() {
         let outputPathService = OutputPathService()
         self.exportService = ExportService(outputPathService: outputPathService)
+        self.overlayTimeOffsetMilliseconds = UserDefaults.standard.object(forKey: PreferencesKey.overlayTimeOffsetMilliseconds) as? Double ?? 650
+        self.isOverlayTimingDebugHUDEnabled = UserDefaults.standard.object(forKey: PreferencesKey.overlayTimingDebugHUDEnabled) as? Bool ?? false
     }
 
     // MARK: - Computed Properties
@@ -633,6 +650,10 @@ final class AppViewModel {
             let outputURL = try exportService.buildHighlightsReelOutputURL(from: outputTarget)
             var reelInputs: [HighlightsReelInput] = []
             var previewLines: [String] = []
+            let overlayOptions = HighlightsOverlayOptions(
+                timeOffsetSeconds: overlayTimeOffsetMilliseconds / 1000.0,
+                debugHUDEnabled: isOverlayTimingDebugHUDEnabled
+            )
 
             for (index, input) in inputs.enumerated() {
                 let sequence = index + 1
@@ -675,6 +696,7 @@ final class AppViewModel {
             highlightSegmentPreviewText = previewText
             try await exportService.exportHighlightsReel(
                 inputs: reelInputs,
+                overlayOptions: overlayOptions,
                 outputURL: outputURL,
                 onProgress: { [weak self] pct in
                     let bounded = min(1, max(0, pct))

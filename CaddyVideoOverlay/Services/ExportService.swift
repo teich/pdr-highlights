@@ -39,6 +39,11 @@ struct HighlightsReelInput {
     let overlaySamplesByDecisecond: [Int: OverlayTelemetrySample]
 }
 
+struct HighlightsOverlayOptions {
+    let timeOffsetSeconds: Double
+    let debugHUDEnabled: Bool
+}
+
 struct ExportService {
     let outputPathService: OutputPathService
 
@@ -63,6 +68,7 @@ struct ExportService {
 
     func exportHighlightsReel(
         inputs: [HighlightsReelInput],
+        overlayOptions: HighlightsOverlayOptions,
         outputURL: URL,
         onProgress: @escaping (Double) -> Void
     ) async throws {
@@ -75,9 +81,11 @@ struct ExportService {
         var cursor = CMTime.zero
         var timelineSegments: [HighlightTimelineSegment] = []
         var sampleSources: [[Int: OverlayTelemetrySample]] = []
+        var sampleSourceLabels: [String] = []
 
         for (sourceIndex, reelInput) in inputs.enumerated() {
             sampleSources.append(reelInput.overlaySamplesByDecisecond)
+            sampleSourceLabels.append(reelInput.inputURL.lastPathComponent)
             let asset = AVURLAsset(url: reelInput.inputURL)
             let duration = try await asset.load(.duration)
             let sourceVideoTracks = try await asset.loadTracks(withMediaType: .video)
@@ -138,7 +146,9 @@ struct ExportService {
         session.videoComposition = try await buildHighlightOverlayComposition(
             asset: composition,
             timelineSegments: timelineSegments,
-            sampleSources: sampleSources
+            sampleSources: sampleSources,
+            sampleSourceLabels: sampleSourceLabels,
+            overlayOptions: overlayOptions
         )
 
         try await export(session, to: outputURL, as: outputType, onProgress: onProgress)
@@ -147,7 +157,9 @@ struct ExportService {
     func buildHighlightOverlayComposition(
         asset: AVAsset,
         timelineSegments: [HighlightTimelineSegment],
-        sampleSources: [[Int: OverlayTelemetrySample]]
+        sampleSources: [[Int: OverlayTelemetrySample]],
+        sampleSourceLabels: [String],
+        overlayOptions: HighlightsOverlayOptions
     ) async throws -> AVVideoComposition {
         try await AVVideoComposition.videoComposition(with: asset, applyingCIFiltersWithHandler: { request in
             let sourceImage = request.sourceImage
@@ -160,7 +172,7 @@ struct ExportService {
             mapped.sampleSourceIndex >= 0,
             mapped.sampleSourceIndex < sampleSources.count,
             let sample = OverlayRenderer.renderSampleAtSourceSeconds(
-                mapped.sourceSeconds,
+                max(0, mapped.sourceSeconds + overlayOptions.timeOffsetSeconds),
                 from: sampleSources[mapped.sampleSourceIndex]
             )
             else {
@@ -168,7 +180,28 @@ struct ExportService {
                 return
             }
 
-            guard let hud = OverlayRenderer.renderOverlayImage(sample: sample, extent: sourceImage.extent) else {
+            let debugInfo: OverlayFrameDebugInfo?
+            if overlayOptions.debugHUDEnabled {
+                let sourceLabel = mapped.sampleSourceIndex < sampleSourceLabels.count
+                    ? sampleSourceLabels[mapped.sampleSourceIndex]
+                    : nil
+                debugInfo = OverlayFrameDebugInfo(
+                    outputSeconds: outputSeconds,
+                    mappedSourceSeconds: mapped.sourceSeconds,
+                    adjustedSourceSeconds: max(0, mapped.sourceSeconds + overlayOptions.timeOffsetSeconds),
+                    timeOffsetSeconds: overlayOptions.timeOffsetSeconds,
+                    sampleSourceIndex: mapped.sampleSourceIndex,
+                    sampleSourceLabel: sourceLabel
+                )
+            } else {
+                debugInfo = nil
+            }
+
+            guard let hud = OverlayRenderer.renderOverlayImage(
+                sample: sample,
+                extent: sourceImage.extent,
+                debugInfo: debugInfo
+            ) else {
                 request.finish(with: sourceImage, context: nil)
                 return
             }

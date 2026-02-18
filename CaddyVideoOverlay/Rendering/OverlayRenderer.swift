@@ -14,6 +14,15 @@ struct OverlayRenderSample {
     let heldPeakG: Double
 }
 
+struct OverlayFrameDebugInfo {
+    let outputSeconds: Double
+    let mappedSourceSeconds: Double
+    let adjustedSourceSeconds: Double
+    let timeOffsetSeconds: Double
+    let sampleSourceIndex: Int
+    let sampleSourceLabel: String?
+}
+
 struct MappedSourcePoint {
     let sourceSeconds: Double
     let sampleSourceIndex: Int
@@ -103,7 +112,11 @@ enum OverlayRenderer {
         )
     }
 
-    static func renderOverlayImage(sample: OverlayRenderSample, extent: CGRect) -> CIImage? {
+    static func renderOverlayImage(
+        sample: OverlayRenderSample,
+        extent: CGRect,
+        debugInfo: OverlayFrameDebugInfo? = nil
+    ) -> CIImage? {
         let telemetry = sample.telemetry
         let mph = max(0, telemetry.speedMps * 2.2369362921)
         let rpm = max(0, telemetry.rpm)
@@ -307,6 +320,48 @@ enum OverlayRenderer {
             let x = rpmBar.midX - rpmLabel.extent.width / 2
             let y = rpmBar.maxY + 10
             hud = rpmLabel.transformed(by: CGAffineTransform(translationX: x, y: y)).composited(over: hud)
+        }
+
+        if let debugInfo {
+            let panel = CGRect(x: 22, y: extent.height - 108, width: min(extent.width * 0.72, 760), height: 84)
+            let panelBG = CIImage(color: CIColor(red: 0.02, green: 0.02, blue: 0.02, alpha: 0.68)).cropped(to: panel)
+            hud = panelBG.composited(over: hud)
+
+            let sourceLabel = debugInfo.sampleSourceLabel ?? "source_\(debugInfo.sampleSourceIndex + 1)"
+            let line1 = String(
+                format: "SRC %d  %@",
+                debugInfo.sampleSourceIndex + 1,
+                sourceLabel
+            )
+            let line2 = String(
+                format: "OUT %.3fs  MAP %.3fs  ADJ %.3fs  OFF %+0.3fs",
+                debugInfo.outputSeconds,
+                debugInfo.mappedSourceSeconds,
+                debugInfo.adjustedSourceSeconds,
+                debugInfo.timeOffsetSeconds
+            )
+
+            if let text1 = attributedImage(
+                text: line1,
+                font: NSFont.monospacedSystemFont(ofSize: 18, weight: .semibold),
+                color: NSColor.white.withAlphaComponent(0.97),
+                alignment: .left
+            ) {
+                let x = panel.minX + 12
+                let y = panel.maxY - 34
+                hud = text1.transformed(by: CGAffineTransform(translationX: x, y: y)).composited(over: hud)
+            }
+
+            if let text2 = attributedImage(
+                text: line2,
+                font: NSFont.monospacedDigitSystemFont(ofSize: 17, weight: .regular),
+                color: NSColor.white.withAlphaComponent(0.95),
+                alignment: .left
+            ) {
+                let x = panel.minX + 12
+                let y = panel.minY + 10
+                hud = text2.transformed(by: CGAffineTransform(translationX: x, y: y)).composited(over: hud)
+            }
         }
 
         return hud
