@@ -1,14 +1,18 @@
-# CaddyVideoOverlay Agent Guide
+# PDRHighlights Agent Guide
 
 This repository is a solo side project. Optimize for clarity, small safe changes, and quick iteration over process-heavy patterns.
 
 ## Project Layout
-- `/Users/oren/src/CaddyVideoOverlay/CaddyVideoOverlay`: App code.
-- `/Users/oren/src/CaddyVideoOverlay/CaddyVideoOverlay.xcodeproj`: Xcode project.
+- `/Users/oren/src/PDRHighlights/PDRHighlights`: App code.
+- `/Users/oren/src/PDRHighlights/PDRHighlights.xcodeproj`: Xcode project.
 
 ## Architecture Map
 - `ContentView.swift`: SwiftUI shell and UI wiring.
-- `AppViewModel.swift`: Main UI-facing orchestration.
+- `SidebarView.swift`: File list, include/exclude controls (tri-state + row toggles), and drag/drop area.
+- `DetailPaneView.swift`: Main detail panel and export actions.
+- `ExportProgressSheet.swift`: Export progress UI and status messaging.
+- `OverlayTimingSettingsView.swift`: Telemetry/overlay timing offset settings and debug HUD toggle.
+- `AppViewModel.swift`: Main UI-facing orchestration, selection state, and export flows.
 - `TelemetryExtraction.swift`: End-to-end telemetry extraction orchestration.
 - `MP4BoxParser.swift`: MP4 box and table parsing.
 - `AliveDriveMetadataParser.swift`: `adco/adud/adcr/adcp` metadata parsing.
@@ -17,14 +21,16 @@ This repository is a solo side project. Optimize for clarity, small safe changes
 - `MP4DiscoveryService.swift`: MP4 discovery + input dedupe.
 - `OutputPathService.swift`: Collision-safe output path selection.
 - `ThumbnailService.swift`: Thumbnail generation.
+- `ExportService.swift`: Multi-file export orchestration and video writing integration.
+- `OverlayRenderer.swift`: HUD rendering/compositing pipeline.
 
 ## Canonical Commands
 - Build:
-  - `xcodebuild -project /Users/oren/src/CaddyVideoOverlay/CaddyVideoOverlay.xcodeproj -scheme CaddyVideoOverlay -configuration Debug -sdk macosx build`
+  - `xcodebuild -project /Users/oren/src/PDRHighlights/PDRHighlights.xcodeproj -scheme PDRHighlights -configuration Debug -sdk macosx build`
 - Quick file listing:
-  - `rg --files /Users/oren/src/CaddyVideoOverlay/CaddyVideoOverlay`
+  - `rg --files /Users/oren/src/PDRHighlights/PDRHighlights`
 - Search code:
-  - `rg -n "<pattern>" /Users/oren/src/CaddyVideoOverlay/CaddyVideoOverlay`
+  - `rg -n "<pattern>" /Users/oren/src/PDRHighlights/PDRHighlights`
 
 ## Working Conventions
 - Keep behavior changes explicit and localized.
@@ -32,6 +38,8 @@ This repository is a solo side project. Optimize for clarity, small safe changes
 - Avoid silent destructive behavior (especially output file overwrites).
 - Keep UI strings and behavior aligned with actual product behavior.
 - Keep async tasks cancellation-safe and main-thread UI updates in `MainActor`.
+- Keep include/exclude selection behavior consistent across sidebar controls and menu commands.
+- Keep overlay timing adjustment behavior/settings labels aligned with actual export behavior.
 
 ## Output/File Safety Rules
 - When exporting batches to a folder, output names must be unique within the run.
