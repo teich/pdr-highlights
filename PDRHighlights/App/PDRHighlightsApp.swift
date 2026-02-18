@@ -1,6 +1,6 @@
 //
-//  CaddyVideoOverlayApp.swift
-//  CaddyVideoOverlay
+//  PDRHighlightsApp.swift
+//  PDRHighlights
 //
 //  Created by Oren Teich on 2/15/26.
 //
@@ -8,7 +8,7 @@
 import SwiftUI
 
 @main
-struct CaddyVideoOverlayApp: App {
+struct PDRHighlightsApp: App {
     @State private var viewModel = AppViewModel()
 
     var body: some Scene {
