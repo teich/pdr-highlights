@@ -1,5 +1,6 @@
 import AppKit
 import SwiftUI
+
 struct SidebarView: View {
     var viewModel: AppViewModel
     @Binding var tableSelection: Set<String>
@@ -7,6 +8,32 @@ struct SidebarView: View {
 
     var body: some View {
         VStack(spacing: 0) {
+            HStack(spacing: 8) {
+                TriStateCheckbox(state: masterCheckboxState) { includeAll in
+                    if includeAll {
+                        viewModel.selectAll()
+                    } else {
+                        viewModel.deselectAll()
+                    }
+                }
+                .frame(width: 24, height: 24)
+                .disabled(viewModel.droppedFiles.isEmpty)
+
+                Text("Include In Export")
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(.secondary)
+
+                Spacer()
+
+                Text("\(viewModel.selectedFilePathKeys.count)/\(viewModel.droppedFiles.count)")
+                    .font(.caption.monospacedDigit())
+                    .foregroundStyle(.secondary)
+            }
+            .padding(.horizontal, 12)
+            .padding(.vertical, 10)
+
+            Divider()
+
             List(selection: $tableSelection) {
                 if !viewModel.processedFiles.isEmpty {
                     sidebarSection(title: "Processed", files: viewModel.processedFiles)
@@ -19,6 +46,11 @@ struct SidebarView: View {
                 }
             }
             .listStyle(.sidebar)
+            .onKeyPress(.space) {
+                guard let focusedPathKey = tableSelection.first else { return .ignored }
+                viewModel.toggleSelectedFilePathKey(focusedPathKey)
+                return .handled
+            }
 
             Divider()
 
@@ -57,12 +89,33 @@ struct SidebarView: View {
         }
     }
 
+    private var masterCheckboxState: NSControl.StateValue {
+        let total = viewModel.droppedFiles.count
+        let selected = viewModel.selectedFilePathKeys.count
+
+        if total == 0 || selected == 0 {
+            return .off
+        }
+        if selected == total {
+            return .on
+        }
+        return .mixed
+    }
+
     private func sidebarSection(title: String, files: [DroppedFileItem]) -> some View {
         Section {
             ForEach(files) { file in
                 sidebarRow(for: file)
                     .tag(file.pathKey)
                     .listRowInsets(EdgeInsets(top: 4, leading: 8, bottom: 4, trailing: 8))
+                    .listRowBackground(
+                        RoundedRectangle(cornerRadius: 8)
+                            .fill(
+                                Color.secondary.opacity(
+                                    hoveredPathKey == file.pathKey && !tableSelection.contains(file.pathKey) ? 0.10 : 0.0
+                                )
+                            )
+                    )
             }
         } header: {
             Text("\(title) (\(files.count))")
@@ -71,9 +124,6 @@ struct SidebarView: View {
     }
 
     private func sidebarRow(for file: DroppedFileItem) -> some View {
-        let isHovered = hoveredPathKey == file.pathKey
-        let isFocused = tableSelection.contains(file.pathKey)
-
         return HStack(alignment: .center, spacing: 10) {
             Button {
                 viewModel.toggleSelectedFilePathKey(file.pathKey)
@@ -131,10 +181,7 @@ struct SidebarView: View {
             .frame(maxWidth: .infinity, alignment: .leading)
         }
         .padding(.vertical, 4)
-        .background(
-            RoundedRectangle(cornerRadius: 8)
-                .fill(Color.secondary.opacity(isHovered && !isFocused ? 0.10 : 0.0))
-        )
+        .frame(maxWidth: .infinity, alignment: .leading)
         .frame(minHeight: 72)
         .contentShape(Rectangle())
         .onHover { inside in
@@ -184,6 +231,41 @@ struct SidebarView: View {
             return nil
         case .failed:
             return ("Failed", .red)
+        }
+    }
+}
+
+private struct TriStateCheckbox: NSViewRepresentable {
+    var state: NSControl.StateValue
+    var onToggle: (Bool) -> Void
+
+    func makeCoordinator() -> Coordinator {
+        Coordinator(onToggle: onToggle)
+    }
+
+    func makeNSView(context: Context) -> NSButton {
+        let button = NSButton(checkboxWithTitle: "", target: context.coordinator, action: #selector(Coordinator.handleToggle(_:)))
+        button.allowsMixedState = true
+        button.state = state
+        return button
+    }
+
+    func updateNSView(_ nsView: NSButton, context: Context) {
+        context.coordinator.onToggle = onToggle
+        if nsView.state != state {
+            nsView.state = state
+        }
+    }
+
+    final class Coordinator: NSObject {
+        var onToggle: (Bool) -> Void
+
+        init(onToggle: @escaping (Bool) -> Void) {
+            self.onToggle = onToggle
+        }
+
+        @objc func handleToggle(_ sender: NSButton) {
+            onToggle(sender.state == .on)
         }
     }
 }
