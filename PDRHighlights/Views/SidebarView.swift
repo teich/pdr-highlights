@@ -25,7 +25,7 @@ struct SidebarView: View {
 
                 Spacer()
 
-                Text("\(viewModel.selectedFilePathKeys.count)/\(viewModel.droppedFiles.count)")
+                Text("\(viewModel.selectedFilePathKeys.count)/\(viewModel.droppedFiles.filter { !$0.isFailed }.count)")
                     .font(.caption.monospacedDigit())
                     .foregroundStyle(.secondary)
             }
@@ -90,13 +90,13 @@ struct SidebarView: View {
     }
 
     private var masterCheckboxState: NSControl.StateValue {
-        let total = viewModel.droppedFiles.count
+        let selectableCount = viewModel.droppedFiles.filter { !$0.isFailed }.count
         let selected = viewModel.selectedFilePathKeys.count
 
-        if total == 0 || selected == 0 {
+        if selectableCount == 0 || selected == 0 {
             return .off
         }
-        if selected == total {
+        if selected >= selectableCount {
             return .on
         }
         return .mixed
@@ -130,10 +130,15 @@ struct SidebarView: View {
             } label: {
                 Image(systemName: viewModel.selectedFilePathKeys.contains(file.pathKey) ? "checkmark.circle.fill" : "circle")
                     .font(.system(size: 20, weight: .semibold))
-                    .foregroundStyle(viewModel.selectedFilePathKeys.contains(file.pathKey) ? Color.accentColor : Color.secondary)
+                    .foregroundStyle(
+                        file.isFailed
+                            ? Color.secondary.opacity(0.35)
+                            : viewModel.selectedFilePathKeys.contains(file.pathKey) ? Color.accentColor : Color.secondary
+                    )
             }
             .buttonStyle(.plain)
             .frame(width: 24, height: 40, alignment: .center)
+            .disabled(file.isFailed)
             .accessibilityLabel(viewModel.selectedFilePathKeys.contains(file.pathKey) ? "Deselect \(file.fileName)" : "Select \(file.fileName)")
 
             Group {
@@ -164,7 +169,7 @@ struct SidebarView: View {
                     Text(file.durationLabel)
                         .monospacedDigit()
                         .foregroundStyle(.secondary)
-                    if let status = statusBadgeModel(for: file.quickScanStatus) {
+                    if let status = statusBadgeModel(for: file) {
                         statusBadge(label: status.label, tint: status.tint)
                             .accessibilityLabel("Status: \(status.label)")
                             .transition(.opacity.combined(with: .scale))
@@ -221,8 +226,8 @@ struct SidebarView: View {
             )
     }
 
-    private func statusBadgeModel(for status: QuickScanStatus) -> (label: String, tint: Color)? {
-        switch status {
+    private func statusBadgeModel(for file: DroppedFileItem) -> (label: String, tint: Color)? {
+        switch file.quickScanStatus {
         case .pending:
             return ("Queued", .secondary)
         case .scanning:
@@ -230,7 +235,7 @@ struct SidebarView: View {
         case .done:
             return nil
         case .failed:
-            return ("Failed", .red)
+            return (file.failureReasonUserFacing, .red)
         }
     }
 }

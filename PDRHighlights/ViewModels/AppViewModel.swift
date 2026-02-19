@@ -35,6 +35,8 @@ final class AppViewModel {
     }
     var completionSummary: ProcessingCompletionSummary?
     var isCompletionAlertPresented = false
+    var rejectedFileSummaries: [String] = []
+    var isRejectionAlertPresented = false
     private(set) var highlightPreviewSegmentsByPath: [String: [PlannedSegment]] = [:]
     private(set) var thumbnailByPath: [String: NSImage] = [:]
 
@@ -85,14 +87,13 @@ final class AppViewModel {
 
     var selectedInputURLs: [URL] {
         droppedFiles
-            .filter { selectedFilePathKeys.contains($0.pathKey) }
+            .filter { selectedFilePathKeys.contains($0.pathKey) && !$0.isFailed }
             .map(\.url)
     }
 
     var processedFiles: [DroppedFileItem] {
         droppedFiles.filter {
             if case .done = $0.quickScanStatus { return true }
-            if case .failed = $0.quickScanStatus { return true }
             return false
         }
     }
@@ -185,7 +186,7 @@ final class AppViewModel {
 
     private var selectedQuickStats: [QuickTelemetryStats] {
         droppedFiles
-            .filter { selectedFilePathKeys.contains($0.pathKey) }
+            .filter { selectedFilePathKeys.contains($0.pathKey) && !$0.isFailed }
             .compactMap(\.quickStats)
     }
 
@@ -237,6 +238,9 @@ final class AppViewModel {
     }
 
     func toggleSelectedFilePathKey(_ pathKey: String) {
+        if let file = droppedFiles.first(where: { $0.pathKey == pathKey }), file.isFailed {
+            return
+        }
         if selectedFilePathKeys.contains(pathKey) {
             selectedFilePathKeys.remove(pathKey)
         } else {
@@ -248,6 +252,11 @@ final class AppViewModel {
     func dismissCompletionAlert() {
         isCompletionAlertPresented = false
         completionSummary = nil
+    }
+
+    func dismissRejectionAlert() {
+        isRejectionAlertPresented = false
+        rejectedFileSummaries = []
     }
 
     func requestHighlightPreview(for pathKey: String) {
@@ -309,7 +318,7 @@ final class AppViewModel {
     }
 
     func selectAll() {
-        setSelectedFilePathKeys(Set(droppedFiles.map(\.pathKey)))
+        setSelectedFilePathKeys(Set(droppedFiles.filter { !$0.isFailed }.map(\.pathKey)))
     }
 
     func deselectAll() {
@@ -373,6 +382,8 @@ final class AppViewModel {
         highlightSegmentPreviewText = ""
         completionSummary = nil
         isCompletionAlertPresented = false
+        rejectedFileSummaries = []
+        isRejectionAlertPresented = false
         statusMessage = "Drop MP4 files to begin"
     }
 
@@ -440,9 +451,17 @@ final class AppViewModel {
             enqueueHighlightPreview(for: pathKey)
         case let .failure(error):
             setQuickScanStatus(for: pathKey, status: .failed(error.localizedDescription))
+            selectedFilePathKeys.remove(pathKey)
+            if let file = droppedFiles.first(where: { $0.pathKey == pathKey }) {
+                rejectedFileSummaries.append("\(file.fileName): \(file.failureReasonUserFacing)")
+            }
         }
         updateReadyStatus()
         launchQueuedQuickScansIfPossible()
+
+        if activeQuickScans == 0 && pendingQuickScanPaths.isEmpty && !rejectedFileSummaries.isEmpty {
+            isRejectionAlertPresented = true
+        }
     }
 
     private func setQuickScanStatus(for pathKey: String, status: QuickScanStatus) {
@@ -662,20 +681,25 @@ final class AppViewModel {
                 let scanProgress = Double(index) / Double(max(1, inputs.count))
                 progress = 0.05 + (scanProgress * 0.35)
 
-                let session = try await extractTelemetryOffMain(
-                    from: input,
-                    filterMode: selectedHighlightFilterMode
-                )
-                if !session.highlightSegments.isEmpty {
-                    reelInputs.append(
-                        HighlightsReelInput(
-                            inputURL: input,
-                            highlightSegments: session.highlightSegments,
-                            overlaySamplesByDecisecond: session.overlaySamplesByDecisecond
-                        )
+                do {
+                    let session = try await extractTelemetryOffMain(
+                        from: input,
+                        filterMode: selectedHighlightFilterMode
                     )
-                    previewLines.append("[\(input.lastPathComponent)]")
-                    previewLines.append(contentsOf: session.highlightSegmentLines)
+                    if !session.highlightSegments.isEmpty {
+                        reelInputs.append(
+                            HighlightsReelInput(
+                                inputURL: input,
+                                highlightSegments: session.highlightSegments,
+                                overlaySamplesByDecisecond: session.overlaySamplesByDecisecond
+                            )
+                        )
+                        previewLines.append("[\(input.lastPathComponent)]")
+                        previewLines.append(contentsOf: session.highlightSegmentLines)
+                        previewLines.append("")
+                    }
+                } catch {
+                    previewLines.append("[\(input.lastPathComponent)] Skipped: \(error.localizedDescription)")
                     previewLines.append("")
                 }
 

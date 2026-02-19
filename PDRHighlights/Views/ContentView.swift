@@ -79,6 +79,16 @@ struct ContentView: View {
                 isPresented: $isExportModalPresented
             )
         }
+        .alert("Some Files Were Skipped", isPresented: Binding(
+            get: { viewModel.isRejectionAlertPresented },
+            set: { if !$0 { viewModel.dismissRejectionAlert() } }
+        )) {
+            Button("OK") {
+                viewModel.dismissRejectionAlert()
+            }
+        } message: {
+            Text(viewModel.rejectedFileSummaries.joined(separator: "\n"))
+        }
     }
 
     // MARK: - Computed State

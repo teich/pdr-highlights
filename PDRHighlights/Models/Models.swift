@@ -35,6 +35,24 @@ struct DroppedFileItem: Identifiable {
         }
         return nil
     }
+    var isFailed: Bool {
+        if case .failed = quickScanStatus { return true }
+        return false
+    }
+    var failureReasonUserFacing: String {
+        guard case let .failed(message) = quickScanStatus else { return "" }
+        let lower = message.lowercased()
+        if lower.contains("adrv") || lower.contains("telemetry") || lower.contains("adco") {
+            return "No PDR Data"
+        }
+        if lower.contains("moov") {
+            return "Not a Valid MP4"
+        }
+        if lower.contains("empty") {
+            return "Empty File"
+        }
+        return "Unsupported File"
+    }
     var quickScanLabel: String {
         switch quickScanStatus {
         case .pending: return "Queued"
@@ -45,8 +63,8 @@ struct DroppedFileItem: Identifiable {
     }
     var quickStatsSummary: String {
         guard let stats = quickStats else {
-            if case .failed = quickScanStatus {
-                return "Stats unavailable"
+            if isFailed {
+                return failureReasonUserFacing
             }
             return "Stats pending"
         }
