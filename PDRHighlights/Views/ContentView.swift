@@ -94,8 +94,10 @@ struct ContentView: View {
     // MARK: - Computed State
 
     private var primarySelectedFile: DroppedFileItem? {
-        guard let key = tableSelection.first ?? viewModel.selectedFilePathKeys.first else { return nil }
-        return viewModel.droppedFiles.first(where: { $0.pathKey == key })
+        if let selectedKey = tableSelection.first {
+            return viewModel.droppedFiles.first(where: { $0.pathKey == selectedKey })
+        }
+        return viewModel.droppedFiles.first(where: { viewModel.selectedFilePathKeys.contains($0.pathKey) })
     }
 
     private var timelineBars: [TimelineBar] {

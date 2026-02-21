@@ -29,7 +29,7 @@ struct DetailPaneView: View {
                     RoundedRectangle(cornerRadius: 10)
                         .fill(Color.black)
                     if let previewPlayer {
-                        VideoPlayer(player: previewPlayer)
+                        PreviewPlayerView(player: previewPlayer)
                             .clipShape(RoundedRectangle(cornerRadius: 10))
                     } else {
                         ContentUnavailableView(
@@ -144,4 +144,22 @@ struct TimelineBar {
     let segment: PlannedSegment
     let startRatio: CGFloat
     let widthRatio: CGFloat
+}
+
+private struct PreviewPlayerView: NSViewRepresentable {
+    let player: AVPlayer
+
+    func makeNSView(context: Context) -> AVPlayerView {
+        let view = AVPlayerView()
+        view.controlsStyle = .floating
+        view.videoGravity = .resizeAspect
+        view.player = player
+        return view
+    }
+
+    func updateNSView(_ nsView: AVPlayerView, context: Context) {
+        if nsView.player !== player {
+            nsView.player = player
+        }
+    }
 }
