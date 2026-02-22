@@ -31,14 +31,12 @@ APP_NAME="PDRHighlights"
 SIGNING_IDENTITY="Developer ID Application"
 NOTARY_PROFILE="PDRHighlights"
 
-# Read version and build number from the project to name the DMG
+# Read marketing version from the project to name the DMG
 BUILD_SETTINGS=$(xcodebuild -project "$PROJECT" -scheme "$SCHEME" \
   -configuration "$CONFIGURATION" -showBuildSettings 2>/dev/null)
 VERSION=$(echo "$BUILD_SETTINGS" | grep 'MARKETING_VERSION' | head -1 | awk '{print $NF}')
-BUILD_NUM=$(echo "$BUILD_SETTINGS" | grep 'CURRENT_PROJECT_VERSION' | head -1 | awk '{print $NF}')
 VERSION="${VERSION:-unknown}"
-BUILD_NUM="${BUILD_NUM:-0}"
-DMG_NAME="${APP_NAME}-${VERSION}.${BUILD_NUM}.dmg"
+DMG_NAME="${APP_NAME}-${VERSION}.dmg"
 DMG_PATH="$BUILD_DIR/$DMG_NAME"
 
 # ── Helpers ───────────────────────────────────────────────────────────
