@@ -127,6 +127,8 @@ extension BasicTelemetryExtractionService {
                 partial.brake = clamp(value, min: 0, max: 1)
             } else if tag.hasSuffix("enginespeed") || tag.hasSuffix(".rpm") {
                 partial.rpm = value * 60.0 / (2.0 * Double.pi)
+            } else if tag == "com.cosworth.channel.gear" || tag.hasSuffix(".gear") {
+                partial.gear = Int(value.rounded())
             } else if tag.hasSuffix("channel.speed") || tag.hasSuffix("location.speed") || tag.hasSuffix("gps.speed") {
                 partial.speedMps = max(0, value)
             } else if tag.contains("accelerometer.vehicle.x") || tag.contains("lateralacceleration") {
@@ -148,7 +150,7 @@ extension BasicTelemetryExtractionService {
         var output: [Int: OverlayTelemetrySample] = [:]
         output.reserveCapacity(maxTick - minTick + 1)
 
-        var current = OverlayTelemetrySample(speedMps: 0, throttle: 0, brake: 0, rpm: 0, latG: 0, lonG: 0, steeringDeg: 0)
+        var current = OverlayTelemetrySample(speedMps: 0, throttle: 0, brake: 0, rpm: 0, gear: 0, latG: 0, lonG: 0, steeringDeg: 0)
         for tick in minTick...maxTick {
             if let partial = partialByDecisecond[tick] {
                 current = current.applying(partial)
@@ -156,7 +158,7 @@ extension BasicTelemetryExtractionService {
             output[tick] = current
         }
 
-        return output
+        return stabilizeNeutralGearBlips(output, minTick: minTick, maxTick: maxTick)
     }
 
     nonisolated func clamp(_ value: Double, min: Double, max: Double) -> Double {
@@ -168,6 +170,59 @@ extension BasicTelemetryExtractionService {
             return value * 180.0 / Double.pi
         }
         return value
+    }
+
+    nonisolated func stabilizeNeutralGearBlips(
+        _ samples: [Int: OverlayTelemetrySample],
+        minTick: Int,
+        maxTick: Int
+    ) -> [Int: OverlayTelemetrySample] {
+        guard minTick <= maxTick else { return samples }
+
+        // Gear value 13 appears to be neutral on manual cars.
+        // Keep prior gear during short neutral blips that occur while shifting.
+        let transientNeutralMaxTicks = 6 // 0.6s at 10 Hz
+        var stabilized = samples
+        var tick = minTick
+        while tick <= maxTick {
+            guard let sample = stabilized[tick] else {
+                tick += 1
+                continue
+            }
+
+            if isNeutralGear(sample.gear) {
+                let runStart = tick
+                var cursor = tick
+                while cursor <= maxTick,
+                      let candidate = stabilized[cursor],
+                      isNeutralGear(candidate.gear) {
+                    cursor += 1
+                }
+                let runEnd = cursor - 1
+                let runLength = runEnd - runStart + 1
+
+                if runLength <= transientNeutralMaxTicks,
+                   runStart > minTick,
+                   let previous = stabilized[runStart - 1],
+                   !isNeutralGear(previous.gear) {
+                    for replacementTick in runStart...runEnd {
+                        guard let original = stabilized[replacementTick] else { continue }
+                        stabilized[replacementTick] = original.replacing(gear: previous.gear)
+                    }
+                }
+
+                tick = cursor
+                continue
+            }
+
+            tick += 1
+        }
+
+        return stabilized
+    }
+
+    nonisolated func isNeutralGear(_ gear: Int) -> Bool {
+        gear <= 0 || gear == 13
     }
 
     nonisolated func applyCalibration(channel: ChannelInfo, raw: RawValue) -> Double {
@@ -236,6 +291,7 @@ enum RequiredChannelKey: String, CaseIterable {
     case throttle
     case brake
     case engineSpeed
+    case gear
     case latAccel
     case lonAccel
     case steeringAngle
@@ -250,6 +306,8 @@ enum RequiredChannelKey: String, CaseIterable {
             return ["com.cosworth.channel.brake.position", "com.cosworth.channel.brakepos"]
         case .engineSpeed:
             return ["com.cosworth.channel.enginespeed", "com.cosworth.channel.rpm"]
+        case .gear:
+            return ["com.cosworth.channel.gear"]
         case .latAccel:
             return ["com.cosworth.channel.accelerometer.vehicle.x", "com.cosworth.channel.lateralacceleration"]
         case .lonAccel:
@@ -322,6 +380,7 @@ private struct PartialOverlaySample {
     var throttle: Double?
     var brake: Double?
     var rpm: Double?
+    var gear: Int?
     var latG: Double?
     var lonG: Double?
     var steeringDeg: Double?
@@ -336,9 +395,23 @@ private extension OverlayTelemetrySample {
             throttle: partial.throttle ?? throttle,
             brake: partial.brake ?? brake,
             rpm: partial.rpm ?? rpm,
+            gear: partial.gear ?? gear,
             latG: partial.latG ?? latG,
             lonG: partial.lonG ?? lonG,
             steeringDeg: partial.steeringDeg ?? steeringDeg
+        )
+    }
+
+    nonisolated func replacing(gear newGear: Int) -> OverlayTelemetrySample {
+        OverlayTelemetrySample(
+            speedMps: speedMps,
+            throttle: throttle,
+            brake: brake,
+            rpm: rpm,
+            gear: newGear,
+            latG: latG,
+            lonG: lonG,
+            steeringDeg: steeringDeg
         )
     }
 }

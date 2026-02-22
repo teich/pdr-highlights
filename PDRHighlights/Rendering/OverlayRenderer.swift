@@ -63,11 +63,13 @@ enum OverlayRenderer {
 
         let current: OverlayTelemetrySample
         if let lower = samplesByDecisecond[lowerTick], let upper = samplesByDecisecond[upperTick] {
+            let currentGear = t < 0.5 ? lower.gear : upper.gear
             current = OverlayTelemetrySample(
                 speedMps: lower.speedMps + (upper.speedMps - lower.speedMps) * t,
                 throttle: lower.throttle + (upper.throttle - lower.throttle) * t,
                 brake: lower.brake + (upper.brake - lower.brake) * t,
                 rpm: lower.rpm + (upper.rpm - lower.rpm) * t,
+                gear: currentGear,
                 latG: lower.latG + (upper.latG - lower.latG) * t,
                 lonG: lower.lonG + (upper.lonG - lower.lonG) * t,
                 steeringDeg: lower.steeringDeg + (upper.steeringDeg - lower.steeringDeg) * t
@@ -131,11 +133,34 @@ enum OverlayRenderer {
 
         var hud = CIImage.empty()
 
-        // Top-right brake and throttle bars.
+        // Top-right gear and brake/throttle bars.
+        let gearText = (telemetry.gear > 0 && telemetry.gear != 13) ? "\(telemetry.gear)" : "N"
+        if let gearShadow = attributedImage(
+            text: gearText,
+            font: NSFont.monospacedDigitSystemFont(ofSize: 138, weight: .bold),
+            color: NSColor.black.withAlphaComponent(0.70),
+            alignment: .right
+        ) {
+            let x = uiRight - gearShadow.extent.width + 2
+            let y = topY - 162 - 2
+            hud = gearShadow.transformed(by: CGAffineTransform(translationX: x, y: y)).composited(over: hud)
+        }
+        if let gearValue = attributedImage(
+            text: gearText,
+            font: NSFont.monospacedDigitSystemFont(ofSize: 138, weight: .bold),
+            color: .white,
+            alignment: .right
+        ) {
+            let x = uiRight - gearValue.extent.width
+            let y = topY - 162
+            hud = gearValue.transformed(by: CGAffineTransform(translationX: x, y: y)).composited(over: hud)
+        }
+
         let meterW: CGFloat = 90
         let meterH: CGFloat = 14
         let meterGap: CGFloat = 6
-        let meterX = uiRight - meterW - 12
+        let gearColumnWidth: CGFloat = 148
+        let meterX = uiRight - gearColumnWidth - meterW - 18
         let topStackY = topY - 170
         for i in 0..<5 {
             let y = topStackY + CGFloat(i) * (meterH + meterGap)

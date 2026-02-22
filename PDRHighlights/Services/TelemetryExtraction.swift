@@ -34,6 +34,7 @@ struct OverlayTelemetrySample: Sendable {
     let throttle: Double
     let brake: Double
     let rpm: Double
+    let gear: Int
     let latG: Double
     let lonG: Double
     let steeringDeg: Double
