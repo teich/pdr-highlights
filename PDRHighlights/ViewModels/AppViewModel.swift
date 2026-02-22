@@ -38,6 +38,8 @@ final class AppViewModel {
     var rejectedFileSummaries: [String] = []
     var isRejectionAlertPresented = false
     private(set) var highlightPreviewSegmentsByPath: [String: [PlannedSegment]] = [:]
+    private(set) var highlightTierByPath: [String: [PlannedSegmentKey: HighlightTier]] = [:]
+    private(set) var excludedHighlightSegmentsByPath: [String: Set<PlannedSegmentKey>] = [:]
     private(set) var thumbnailByPath: [String: NSImage] = [:]
 
     @ObservationIgnored private let telemetryExtractor: TelemetryExtractionService = BasicTelemetryExtractionService()
@@ -272,6 +274,27 @@ final class AppViewModel {
         activeHighlightPreviews = 0
         highlightPreviewTasksByPath.removeAll()
         highlightPreviewSegmentsByPath.removeAll()
+        highlightTierByPath.removeAll()
+        excludedHighlightSegmentsByPath.removeAll()
+    }
+
+    func isHighlightSegmentIncluded(pathKey: String, segment: PlannedSegment) -> Bool {
+        !excludedHighlightSegmentsByPath[pathKey, default: []].contains(segment.key)
+    }
+
+    func highlightTier(pathKey: String, segment: PlannedSegment) -> HighlightTier {
+        highlightTierByPath[pathKey]?[segment.key] ?? .best
+    }
+
+    func toggleHighlightSegmentIncluded(pathKey: String, segment: PlannedSegment) {
+        let key = segment.key
+        var excluded = excludedHighlightSegmentsByPath[pathKey, default: []]
+        if excluded.contains(key) {
+            excluded.remove(key)
+        } else {
+            excluded.insert(key)
+        }
+        excludedHighlightSegmentsByPath[pathKey] = excluded
     }
 
     func requestThumbnail(for pathKey: String, preferredSecond: Double?) {
@@ -374,6 +397,8 @@ final class AppViewModel {
             droppedFiles.removeAll()
             selectedFilePathKeys.removeAll()
             highlightPreviewSegmentsByPath.removeAll()
+            highlightTierByPath.removeAll()
+            excludedHighlightSegmentsByPath.removeAll()
             thumbnailByPath.removeAll()
         }
         progress = 0
@@ -490,19 +515,19 @@ final class AppViewModel {
             guard case .done = file.quickScanStatus else { continue }
 
             activeHighlightPreviews += 1
-            let extractor = telemetryExtractor
             let selectedFilter = selectedHighlightFilterMode
-            let task = Task.detached(priority: .utility) { [url = file.url] in
+            let task = Task { [url = file.url] in
                 do {
-                    let session = try await extractor.extract(from: url, filterMode: selectedFilter)
-                    await MainActor.run {
-                        self.highlightPreviewSegmentsByPath[pathKey] = session.highlightSegments
-                        self.handleHighlightPreviewFinished(for: pathKey)
-                    }
+                    let preview = try await self.extractTelemetryForFilterWithTieringOffMain(
+                        from: url,
+                        filterMode: selectedFilter
+                    )
+                    self.highlightPreviewSegmentsByPath[pathKey] = preview.session.highlightSegments
+                    self.highlightTierByPath[pathKey] = preview.tierBySegmentKey
+                    self.pruneExcludedHighlights(for: pathKey, segments: preview.session.highlightSegments)
+                    self.handleHighlightPreviewFinished(for: pathKey)
                 } catch {
-                    await MainActor.run {
-                        self.handleHighlightPreviewFinished(for: pathKey)
-                    }
+                    self.handleHighlightPreviewFinished(for: pathKey)
                 }
             }
             highlightPreviewTasksByPath[pathKey] = task
@@ -534,6 +559,8 @@ final class AppViewModel {
         pendingQuickScanPaths.removeAll { $0 == pathKey }
         pendingHighlightPreviewPaths.removeAll { $0 == pathKey }
         highlightPreviewSegmentsByPath[pathKey] = nil
+        highlightTierByPath[pathKey] = nil
+        excludedHighlightSegmentsByPath[pathKey] = nil
         thumbnailByPath[pathKey] = nil
 
         launchQueuedQuickScansIfPossible()
@@ -565,6 +592,8 @@ final class AppViewModel {
             task.cancel()
         }
         highlightPreviewSegmentsByPath = highlightPreviewSegmentsByPath.filter { validPathKeys.contains($0.key) }
+        highlightTierByPath = highlightTierByPath.filter { validPathKeys.contains($0.key) }
+        excludedHighlightSegmentsByPath = excludedHighlightSegmentsByPath.filter { validPathKeys.contains($0.key) }
         highlightPreviewTasksByPath = highlightPreviewTasksByPath.filter { validPathKeys.contains($0.key) }
         pendingHighlightPreviewPaths = pendingHighlightPreviewPaths.filter { validPathKeys.contains($0) }
         thumbnailByPath = thumbnailByPath.filter { validPathKeys.contains($0.key) }
@@ -682,20 +711,23 @@ final class AppViewModel {
                 progress = 0.05 + (scanProgress * 0.35)
 
                 do {
-                    let session = try await extractTelemetryOffMain(
+                    let preview = try await extractTelemetryForFilterWithTieringOffMain(
                         from: input,
                         filterMode: selectedHighlightFilterMode
                     )
-                    if !session.highlightSegments.isEmpty {
+                    let session = preview.session
+                    let includedSegments = includedSegments(for: input, from: session.highlightSegments)
+                    if !includedSegments.isEmpty {
                         reelInputs.append(
                             HighlightsReelInput(
                                 inputURL: input,
-                                highlightSegments: session.highlightSegments,
+                                highlightSegments: includedSegments,
                                 overlaySamplesByDecisecond: session.overlaySamplesByDecisecond
                             )
                         )
                         previewLines.append("[\(input.lastPathComponent)]")
-                        previewLines.append(contentsOf: session.highlightSegmentLines)
+                        previewLines.append("Included \(includedSegments.count) of \(session.highlightSegments.count) highlight(s)")
+                        previewLines.append(contentsOf: renderPreviewLines(for: includedSegments))
                         previewLines.append("")
                     }
                 } catch {
@@ -752,6 +784,58 @@ final class AppViewModel {
         }.value
     }
 
+    private func extractTelemetryForFilterWithTieringOffMain(
+        from input: URL,
+        filterMode: HighlightFilterMode
+    ) async throws -> (session: TelemetrySession, tierBySegmentKey: [PlannedSegmentKey: HighlightTier]) {
+        switch filterMode {
+        case .onlyBest:
+            let session = try await extractTelemetryOffMain(from: input, filterMode: .onlyBest)
+            let tiers = Dictionary(uniqueKeysWithValues: session.highlightSegments.map { ($0.key, HighlightTier.best) })
+            return (session: session, tierBySegmentKey: tiers)
+        case .maybeInteresting:
+            async let maybeSessionTask = extractTelemetryOffMain(from: input, filterMode: .maybeInteresting)
+            async let bestSessionTask = extractTelemetryOffMain(from: input, filterMode: .onlyBest)
+            let maybeSession = try await maybeSessionTask
+            let bestSession = try await bestSessionTask
+            return mergeMaybeInterestingSession(maybeSession: maybeSession, bestSession: bestSession)
+        }
+    }
+
+    private func mergeMaybeInterestingSession(
+        maybeSession: TelemetrySession,
+        bestSession: TelemetrySession
+    ) -> (session: TelemetrySession, tierBySegmentKey: [PlannedSegmentKey: HighlightTier]) {
+        var mergedByKey: [PlannedSegmentKey: PlannedSegment] = [:]
+        for segment in maybeSession.highlightSegments {
+            mergedByKey[segment.key] = segment
+        }
+        for segment in bestSession.highlightSegments {
+            mergedByKey[segment.key] = segment
+        }
+
+        let bestKeys = Set(bestSession.highlightSegments.map(\.key))
+        let mergedSegments = mergedByKey.values.sorted {
+            if $0.startSecond == $1.startSecond {
+                return $0.endSecond < $1.endSecond
+            }
+            return $0.startSecond < $1.startSecond
+        }
+
+        let tiers = Dictionary(uniqueKeysWithValues: mergedSegments.map { segment in
+            (segment.key, bestKeys.contains(segment.key) ? HighlightTier.best : HighlightTier.maybeAdditional)
+        })
+
+        let mergedSession = TelemetrySession(
+            inputURL: maybeSession.inputURL,
+            fileSizeBytes: maybeSession.fileSizeBytes,
+            highlightSegmentLines: renderPreviewLines(for: mergedSegments),
+            highlightSegments: mergedSegments,
+            overlaySamplesByDecisecond: maybeSession.overlaySamplesByDecisecond
+        )
+        return (session: mergedSession, tierBySegmentKey: tiers)
+    }
+
     private func updateExportProgress(
         fileProgress: Double,
         inputName: String,
@@ -774,6 +858,49 @@ final class AppViewModel {
     private func presentCompletion(title: String, message: String, outputURLs: [URL]) {
         completionSummary = ProcessingCompletionSummary(title: title, message: message, outputURLs: outputURLs)
         isCompletionAlertPresented = true
+    }
+
+    private func includedSegments(for input: URL, from segments: [PlannedSegment]) -> [PlannedSegment] {
+        let pathKey = input.standardizedFileURL.path
+        let excluded = excludedHighlightSegmentsByPath[pathKey, default: []]
+        guard !excluded.isEmpty else { return segments }
+        return segments.filter { !excluded.contains($0.key) }
+    }
+
+    private func renderPreviewLines(for segments: [PlannedSegment]) -> [String] {
+        if segments.isEmpty {
+            return ["No highlight segments selected from current score threshold"]
+        }
+        var lines: [String] = []
+        for (index, segment) in segments.enumerated() {
+            lines.append(
+                String(
+                    format: "#%02d start=%4ds end=%4ds duration=%3ds total=%7.3f avg=%6.3f peak=%6.3f",
+                    index + 1,
+                    segment.startSecond,
+                    segment.endSecond,
+                    segment.durationSeconds,
+                    segment.totalScore,
+                    segment.averageScore,
+                    segment.peakScore
+                )
+            )
+        }
+        let totalDuration = segments.reduce(0) { $0 + $1.durationSeconds }
+        lines.append("summary segments=\(segments.count) total_duration=\(totalDuration)s")
+        return lines
+    }
+
+    private func pruneExcludedHighlights(for pathKey: String, segments: [PlannedSegment]) {
+        let validKeys = Set(segments.map(\.key))
+        guard !validKeys.isEmpty else {
+            excludedHighlightSegmentsByPath[pathKey] = nil
+            return
+        }
+
+        let filtered = excludedHighlightSegmentsByPath[pathKey, default: []]
+            .intersection(validKeys)
+        excludedHighlightSegmentsByPath[pathKey] = filtered.isEmpty ? nil : filtered
     }
 
     private func chooseOutputTarget(for inputs: [URL], mode: ProcessingMode) -> OutputTarget? {

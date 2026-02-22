@@ -25,7 +25,11 @@ struct ContentView: View {
                 timelineBars: timelineBars,
                 isHighlightAnalysisInProgress: isHighlightAnalysisInProgress,
                 selectedHighlightSegmentIndex: $selectedHighlightSegmentIndex,
-                onSeekPreview: { seekPreview(to: $0) }
+                onSeekPreview: { seekPreview(to: $0) },
+                onToggleHighlightSegmentInclusion: { segment in
+                    guard let pathKey = primarySelectedFile?.pathKey else { return }
+                    viewModel.toggleHighlightSegmentIncluded(pathKey: pathKey, segment: segment)
+                }
             )
         }
         .navigationSplitViewStyle(.balanced)
@@ -122,7 +126,9 @@ struct ContentView: View {
             return TimelineBar(
                 segment: seg,
                 startRatio: start,
-                widthRatio: min(max(width, 0.002), 1.0)
+                widthRatio: min(max(width, 0.002), 1.0),
+                tier: viewModel.highlightTier(pathKey: file.pathKey, segment: seg),
+                isIncludedInExport: viewModel.isHighlightSegmentIncluded(pathKey: file.pathKey, segment: seg)
             )
         }
     }

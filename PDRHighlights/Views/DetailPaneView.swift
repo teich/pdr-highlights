@@ -2,6 +2,9 @@ import AVKit
 import SwiftUI
 
 struct DetailPaneView: View {
+    private let timelineBarHeight: CGFloat = 44
+    private let minimumTimelineHitWidth: CGFloat = 18
+
     var viewModel: AppViewModel
     var primarySelectedFile: DroppedFileItem?
     var previewPlayer: AVPlayer?
@@ -9,6 +12,7 @@ struct DetailPaneView: View {
     var isHighlightAnalysisInProgress: Bool
     @Binding var selectedHighlightSegmentIndex: Int?
     var onSeekPreview: (Int) -> Void
+    var onToggleHighlightSegmentInclusion: (PlannedSegment) -> Void
 
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
@@ -51,31 +55,62 @@ struct DetailPaneView: View {
                     ZStack(alignment: .leading) {
                         RoundedRectangle(cornerRadius: 4)
                             .fill(Color.secondary.opacity(0.18))
-                            .frame(height: 44)
+                            .frame(height: timelineBarHeight)
 
                         ForEach(Array(timelineBars.enumerated()), id: \.offset) { index, bar in
+                            let visualWidth = max(proxy.size.width * bar.widthRatio, 1)
+                            let hitWidth = min(proxy.size.width, max(visualWidth, minimumTimelineHitWidth))
+                            let visualStart = proxy.size.width * bar.startRatio
+                            let centeredHitStart = visualStart - ((hitWidth - visualWidth) / 2)
+                            let clampedHitStart = min(max(0, centeredHitStart), max(0, proxy.size.width - hitWidth))
+
                             Button {
                                 selectedHighlightSegmentIndex = index
                                 onSeekPreview(bar.segment.startSecond)
                             } label: {
-                                RoundedRectangle(cornerRadius: 2)
-                                    .fill(selectedHighlightSegmentIndex == index ? Color.accentColor : Color.accentColor.opacity(0.75))
-                                    .overlay {
-                                        if selectedHighlightSegmentIndex == index {
-                                            RoundedRectangle(cornerRadius: 2)
-                                                .stroke(Color.white.opacity(0.8), lineWidth: 1)
+                                ZStack {
+                                    Color.clear
+                                        .frame(width: hitWidth, height: timelineBarHeight)
+
+                                    RoundedRectangle(cornerRadius: 2)
+                                        .fill(segmentFillColor(for: bar, isSelected: selectedHighlightSegmentIndex == index))
+                                        .overlay {
+                                            if selectedHighlightSegmentIndex == index {
+                                                RoundedRectangle(cornerRadius: 2)
+                                                    .stroke(Color.white.opacity(0.8), lineWidth: 1)
+                                            }
                                         }
-                                    }
-                                    .frame(width: proxy.size.width * bar.widthRatio, height: 44)
+                                        .frame(width: visualWidth, height: timelineBarHeight)
+                                }
+                                .contentShape(Rectangle())
                             }
                             .buttonStyle(.plain)
-                            .offset(x: proxy.size.width * bar.startRatio, y: 0)
+                            .contextMenu {
+                                Button(bar.isIncludedInExport ? "Exclude from Export" : "Include in Export") {
+                                    onToggleHighlightSegmentInclusion(bar.segment)
+                                }
+                            }
+                            .offset(x: clampedHitStart, y: 0)
                             .accessibilityLabel("Highlight \(index + 1), starts at \(bar.segment.startSecond) seconds")
+                            .accessibilityValue(bar.isIncludedInExport ? "Included in export" : "Excluded from export")
                         }
                     }
                 }
-                .frame(height: 44)
+                .frame(height: timelineBarHeight)
             }
+        }
+    }
+
+    private func segmentFillColor(for bar: TimelineBar, isSelected: Bool) -> Color {
+        guard bar.isIncludedInExport else {
+            return isSelected ? Color.orange.opacity(0.9) : Color.orange.opacity(0.45)
+        }
+
+        switch bar.tier {
+        case .best:
+            return isSelected ? Color.green.opacity(0.95) : Color.green.opacity(0.75)
+        case .maybeAdditional:
+            return isSelected ? Color.blue.opacity(0.95) : Color.blue.opacity(0.72)
         }
     }
 
@@ -144,6 +179,8 @@ struct TimelineBar {
     let segment: PlannedSegment
     let startRatio: CGFloat
     let widthRatio: CGFloat
+    let tier: HighlightTier
+    let isIncludedInExport: Bool
 }
 
 private struct PreviewPlayerView: NSViewRepresentable {

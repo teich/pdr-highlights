@@ -59,3 +59,8 @@ enum HighlightFilterMode: String, CaseIterable, Identifiable, Codable {
         }
     }
 }
+
+enum HighlightTier: Sendable {
+    case best
+    case maybeAdditional
+}

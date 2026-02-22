@@ -18,6 +18,17 @@ struct PlannedSegment: Sendable {
     let peakScore: Double
 }
 
+struct PlannedSegmentKey: Hashable, Sendable {
+    let startSecond: Int
+    let endSecond: Int
+}
+
+extension PlannedSegment {
+    var key: PlannedSegmentKey {
+        PlannedSegmentKey(startSecond: startSecond, endSecond: endSecond)
+    }
+}
+
 struct OverlayTelemetrySample: Sendable {
     let speedMps: Double
     let throttle: Double

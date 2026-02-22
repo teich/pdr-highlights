@@ -197,17 +197,56 @@ struct SidebarView: View {
             }
         }
         .contextMenu {
-            Button("Reveal In Finder") {
-                viewModel.revealInputFile(pathKey: file.pathKey)
+            let targetPathKeys = contextTargetPathKeys(for: file.pathKey)
+
+            Button(contextActionTitle(single: "Reveal In Finder", plural: "Reveal in Finder", count: targetPathKeys.count)) {
+                revealFilesInFinder(pathKeys: targetPathKeys)
             }
-            Button("Re-Analyze") {
-                viewModel.reanalyzeFile(pathKey: file.pathKey)
+            Button(contextActionTitle(single: "Re-Analyze", plural: "Re-Analyze Selected", count: targetPathKeys.count)) {
+                reanalyzeFiles(pathKeys: targetPathKeys)
             }
             Divider()
-            Button("Remove", role: .destructive) {
-                viewModel.removeFile(pathKey: file.pathKey)
+            Button(contextActionTitle(single: "Remove", plural: "Remove Selected", count: targetPathKeys.count), role: .destructive) {
+                removeFiles(pathKeys: targetPathKeys)
             }
         }
+    }
+
+    private func contextTargetPathKeys(for clickedPathKey: String) -> [String] {
+        let selected = tableSelection
+        if selected.contains(clickedPathKey), !selected.isEmpty {
+            return orderedPathKeys(from: selected)
+        }
+        return [clickedPathKey]
+    }
+
+    private func orderedPathKeys(from pathKeys: Set<String>) -> [String] {
+        let rankByPath = Dictionary(uniqueKeysWithValues: viewModel.droppedFiles.enumerated().map { ($0.element.pathKey, $0.offset) })
+        return pathKeys.sorted { (rankByPath[$0] ?? .max) < (rankByPath[$1] ?? .max) }
+    }
+
+    private func revealFilesInFinder(pathKeys: [String]) {
+        let pathSet = Set(pathKeys)
+        let urls = viewModel.droppedFiles
+            .filter { pathSet.contains($0.pathKey) }
+            .map(\.url)
+        viewModel.revealInFinder(urls: urls)
+    }
+
+    private func reanalyzeFiles(pathKeys: [String]) {
+        for pathKey in pathKeys {
+            viewModel.reanalyzeFile(pathKey: pathKey)
+        }
+    }
+
+    private func removeFiles(pathKeys: [String]) {
+        for pathKey in pathKeys {
+            viewModel.removeFile(pathKey: pathKey)
+        }
+    }
+
+    private func contextActionTitle(single: String, plural: String, count: Int) -> String {
+        count > 1 ? "\(plural) (\(count))" : single
     }
 
     private func chooseFiles() {
