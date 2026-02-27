@@ -6,8 +6,19 @@
 	objectVersion = 77;
 	objects = {
 
+/* Begin PBXContainerItemProxy section */
+		BA1E00BF2F42739100C98936 /* PBXContainerItemProxy */ = {
+			isa = PBXContainerItemProxy;
+			containerPortal = BA1E008E2F42739000C98936 /* Project object */;
+			proxyType = 1;
+			remoteGlobalIDString = BA1E00952F42739000C98936;
+			remoteInfo = PDRHighlights;
+		};
+/* End PBXContainerItemProxy section */
+
 /* Begin PBXFileReference section */
 		BA1E00962F42739000C98936 /* PDRHighlights.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = PDRHighlights.app; sourceTree = BUILT_PRODUCTS_DIR; };
+		BA1E00B22F42739100C98936 /* PDRHighlightsTests.xctest */ = {isa = PBXFileReference; explicitFileType = wrapper.cfbundle; includeInIndex = 0; path = PDRHighlightsTests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
 /* End PBXFileReference section */
 
 /* Begin PBXFileSystemSynchronizedRootGroup section */
@@ -16,10 +27,22 @@
 			path = PDRHighlights;
 			sourceTree = "<group>";
 		};
+		BA1E00B32F42739100C98936 /* PDRHighlightsTests */ = {
+			isa = PBXFileSystemSynchronizedRootGroup;
+			path = PDRHighlightsTests;
+			sourceTree = "<group>";
+		};
 /* End PBXFileSystemSynchronizedRootGroup section */
 
 /* Begin PBXFrameworksBuildPhase section */
 		BA1E00932F42739000C98936 /* Frameworks */ = {
+			isa = PBXFrameworksBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		BA1E00B42F42739100C98936 /* Frameworks */ = {
 			isa = PBXFrameworksBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
@@ -33,6 +56,7 @@
 			isa = PBXGroup;
 			children = (
 				BA1E00982F42739000C98936 /* PDRHighlights */,
+				BA1E00B32F42739100C98936 /* PDRHighlightsTests */,
 				BA1E00972F42739000C98936 /* Products */,
 			);
 			sourceTree = "<group>";
@@ -41,6 +65,7 @@
 			isa = PBXGroup;
 			children = (
 				BA1E00962F42739000C98936 /* PDRHighlights.app */,
+				BA1E00B22F42739100C98936 /* PDRHighlightsTests.xctest */,
 			);
 			name = Products;
 			sourceTree = "<group>";
@@ -70,6 +95,29 @@
 			productReference = BA1E00962F42739000C98936 /* PDRHighlights.app */;
 			productType = "com.apple.product-type.application";
 		};
+		BA1E00B12F42739100C98936 /* PDRHighlightsTests */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = BA1E00BC2F42739100C98936 /* Build configuration list for PBXNativeTarget "PDRHighlightsTests" */;
+			buildPhases = (
+				BA1E00B52F42739100C98936 /* Sources */,
+				BA1E00B42F42739100C98936 /* Frameworks */,
+				BA1E00B62F42739100C98936 /* Resources */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+				BA1E00C02F42739100C98936 /* PBXTargetDependency */,
+			);
+			fileSystemSynchronizedGroups = (
+				BA1E00B32F42739100C98936 /* PDRHighlightsTests */,
+			);
+			name = PDRHighlightsTests;
+			packageProductDependencies = (
+			);
+			productName = PDRHighlightsTests;
+			productReference = BA1E00B22F42739100C98936 /* PDRHighlightsTests.xctest */;
+			productType = "com.apple.product-type.bundle.unit-test";
+		};
 /* End PBXNativeTarget section */
 
 /* Begin PBXProject section */
@@ -82,6 +130,10 @@
 				TargetAttributes = {
 					BA1E00952F42739000C98936 = {
 						CreatedOnToolsVersion = 26.2;
+					};
+					BA1E00B12F42739100C98936 = {
+						CreatedOnToolsVersion = 26.2;
+						TestTargetID = BA1E00952F42739000C98936;
 					};
 				};
 			};
@@ -100,12 +152,20 @@
 			projectRoot = "";
 			targets = (
 				BA1E00952F42739000C98936 /* PDRHighlights */,
+				BA1E00B12F42739100C98936 /* PDRHighlightsTests */,
 			);
 		};
 /* End PBXProject section */
 
 /* Begin PBXResourcesBuildPhase section */
 		BA1E00942F42739000C98936 /* Resources */ = {
+			isa = PBXResourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		BA1E00B62F42739100C98936 /* Resources */ = {
 			isa = PBXResourcesBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
@@ -122,7 +182,22 @@
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
+		BA1E00B52F42739100C98936 /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
 /* End PBXSourcesBuildPhase section */
+
+/* Begin PBXTargetDependency section */
+		BA1E00C02F42739100C98936 /* PBXTargetDependency */ = {
+			isa = PBXTargetDependency;
+			target = BA1E00952F42739000C98936 /* PDRHighlights */;
+			targetProxy = BA1E00BF2F42739100C98936 /* PBXContainerItemProxy */;
+		};
+/* End PBXTargetDependency section */
 
 /* Begin XCBuildConfiguration section */
 		BA1E009F2F42739100C98936 /* Debug */ = {
@@ -365,6 +440,56 @@
 			};
 			name = Release;
 		};
+		BA1E00BA2F42739100C98936 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				BUNDLE_LOADER = "$(TEST_HOST)";
+				CODE_SIGN_STYLE = Automatic;
+				CURRENT_PROJECT_VERSION = 1;
+				DEVELOPMENT_TEAM = 7VZ44T4KBT;
+				GENERATE_INFOPLIST_FILE = YES;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/../Frameworks",
+					"@loader_path/../Frameworks",
+				);
+				MACOSX_DEPLOYMENT_TARGET = 15.6;
+				PRODUCT_BUNDLE_IDENTIFIER = com.teich.net.pdrhighlights.PDRHighlightsTests;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SDKROOT = auto;
+				SUPPORTED_PLATFORMS = macosx;
+				SWIFT_EMIT_LOC_STRINGS = NO;
+				SWIFT_VERSION = 5.0;
+				TEST_HOST = "$(BUILT_PRODUCTS_DIR)/PDRHighlights.app/Contents/MacOS/PDRHighlights";
+				TEST_TARGET_NAME = PDRHighlights;
+			};
+			name = Debug;
+		};
+		BA1E00BB2F42739100C98936 /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				BUNDLE_LOADER = "$(TEST_HOST)";
+				CODE_SIGN_STYLE = Automatic;
+				CURRENT_PROJECT_VERSION = 1;
+				DEVELOPMENT_TEAM = 7VZ44T4KBT;
+				GENERATE_INFOPLIST_FILE = YES;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/../Frameworks",
+					"@loader_path/../Frameworks",
+				);
+				MACOSX_DEPLOYMENT_TARGET = 15.6;
+				PRODUCT_BUNDLE_IDENTIFIER = com.teich.net.pdrhighlights.PDRHighlightsTests;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SDKROOT = auto;
+				SUPPORTED_PLATFORMS = macosx;
+				SWIFT_EMIT_LOC_STRINGS = NO;
+				SWIFT_VERSION = 5.0;
+				TEST_HOST = "$(BUILT_PRODUCTS_DIR)/PDRHighlights.app/Contents/MacOS/PDRHighlights";
+				TEST_TARGET_NAME = PDRHighlights;
+			};
+			name = Release;
+		};
 /* End XCBuildConfiguration section */
 
 /* Begin XCConfigurationList section */
@@ -382,6 +507,15 @@
 			buildConfigurations = (
 				BA1E00A22F42739100C98936 /* Debug */,
 				BA1E00A32F42739100C98936 /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+		BA1E00BC2F42739100C98936 /* Build configuration list for PBXNativeTarget "PDRHighlightsTests" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				BA1E00BA2F42739100C98936 /* Debug */,
+				BA1E00BB2F42739100C98936 /* Release */,
 			);
 			defaultConfigurationIsVisible = 0;
 			defaultConfigurationName = Release;

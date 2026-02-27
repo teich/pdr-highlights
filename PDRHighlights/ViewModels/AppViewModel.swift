@@ -802,7 +802,7 @@ final class AppViewModel {
         }
     }
 
-    private func mergeMaybeInterestingSession(
+    func mergeMaybeInterestingSession(
         maybeSession: TelemetrySession,
         bestSession: TelemetrySession
     ) -> (session: TelemetrySession, tierBySegmentKey: [PlannedSegmentKey: HighlightTier]) {
