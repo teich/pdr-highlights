@@ -1,5 +1,16 @@
 import Foundation
 
+private enum TelemetrySignalKind {
+    case throttle
+    case brake
+    case rpm
+    case gear
+    case speed
+    case latAccel
+    case lonAccel
+    case steering
+}
+
 extension BasicTelemetryExtractionService {
     nonisolated func decodeObservations(
         packetRecords: [PacketRecord],
@@ -74,6 +85,127 @@ extension BasicTelemetryExtractionService {
         return observations
     }
 
+    nonisolated func decodeTelemetryAggregates(
+        packetRecords: [PacketRecord],
+        metadata: MetadataSummary,
+        resolved: ResolvedChannels,
+        maxPackets: Int,
+        includeFeatureBuckets: Bool
+    ) -> (overlaySamplesByDecisecond: [Int: OverlayTelemetrySample], bucketsBySecond: [Int: FeatureBucket]) {
+        guard !packetRecords.isEmpty else {
+            return (overlaySamplesByDecisecond: [:], bucketsBySecond: [:])
+        }
+
+        var channelsByWantedID: [UInt16: ChannelInfo] = [:]
+        channelsByWantedID.reserveCapacity(resolved.channelIDsByKey.count)
+        for (_, channelID) in resolved.channelIDsByKey {
+            guard let channel = metadata.channelsByID[channelID] else { continue }
+            channelsByWantedID[channelID] = channel
+        }
+
+        var signalKindByChannelID: [UInt16: TelemetrySignalKind] = [:]
+        signalKindByChannelID.reserveCapacity(channelsByWantedID.count)
+        for (channelID, channel) in channelsByWantedID {
+            if let kind = signalKind(for: channel.tag, channelID: channelID) {
+                signalKindByChannelID[channelID] = kind
+            }
+        }
+
+        var partialByDecisecond: [Int: PartialOverlaySample] = [:]
+        partialByDecisecond.reserveCapacity(max(1, maxPackets))
+        var minDecisecond: Int?
+        var maxDecisecond: Int?
+        var bucketsBySecond: [Int: FeatureBucket] = [:]
+
+        let fastest = max(UInt64(1), metadata.adcr.fastestIntervalTicks)
+        for packet in packetRecords.prefix(maxPackets) {
+            if packet.payload.isEmpty { continue }
+
+            var cursor = 0
+            var tick = 0
+            let packetBaseMediaTicks = packet.samplePTSSeconds.map { Int64(($0 * 10_000_000.0).rounded()) }
+            let packetTimestampTicks = Int64(min(packet.timestampTicks, UInt64(Int64.max)))
+            let fastestTicks = Int64(min(fastest, UInt64(Int64.max)))
+
+            while cursor < packet.payload.count {
+                let tickOffset = Int64(tick) * fastestTicks
+                let rawSampleTimestamp = UInt64(max(Int64(0), packetTimestampTicks + tickOffset))
+                let mappedSampleTimestamp: UInt64
+                if let packetBaseMediaTicks {
+                    mappedSampleTimestamp = UInt64(max(Int64(0), packetBaseMediaTicks + tickOffset))
+                } else {
+                    mappedSampleTimestamp = rawSampleTimestamp
+                }
+                var consumedAny = false
+
+                for rateDef in metadata.adcr.rateDefinitions {
+                    guard rateDef.intervalTicks > 0 else { continue }
+                    if rawSampleTimestamp % rateDef.intervalTicks != 0 { continue }
+
+                    for channelDef in rateDef.channels {
+                        guard let raw = readRawPayloadValue(from: packet.payload, at: &cursor, rawType: channelDef.rawType) else {
+                            let overlaySamples = finalizeOverlaySamples(
+                                partialByDecisecond: partialByDecisecond,
+                                minTick: minDecisecond,
+                                maxTick: maxDecisecond
+                            )
+                            return (
+                                overlaySamplesByDecisecond: overlaySamples,
+                                bucketsBySecond: bucketsBySecond
+                            )
+                        }
+                        consumedAny = true
+
+                        guard let channel = channelsByWantedID[channelDef.channelID] else {
+                            continue
+                        }
+
+                        let calibrated = applyCalibration(channel: channel, raw: raw)
+                        let decisecond = Int(mappedSampleTimestamp / 1_000_000)
+                        var partial = partialByDecisecond[decisecond] ?? PartialOverlaySample()
+                        if let signalKind = signalKindByChannelID[channelDef.channelID] {
+                            applyToOverlay(
+                                partial: &partial,
+                                signalKind: signalKind,
+                                calibratedValue: calibrated
+                            )
+                        }
+                        partialByDecisecond[decisecond] = partial
+                        minDecisecond = min(minDecisecond ?? decisecond, decisecond)
+                        maxDecisecond = max(maxDecisecond ?? decisecond, decisecond)
+
+                        if includeFeatureBuckets {
+                            let second = Int(mappedSampleTimestamp / 10_000_000)
+                            var bucket = bucketsBySecond[second] ?? FeatureBucket()
+                            if let signalKind = signalKindByChannelID[channelDef.channelID] {
+                                applyToFeatureBucket(
+                                    bucket: &bucket,
+                                    signalKind: signalKind,
+                                    calibratedValue: calibrated
+                                )
+                            }
+                            bucket.sampleCount += 1
+                            bucketsBySecond[second] = bucket
+                        }
+                    }
+                }
+
+                if !consumedAny { break }
+                tick += 1
+            }
+        }
+
+        let overlaySamples = finalizeOverlaySamples(
+            partialByDecisecond: partialByDecisecond,
+            minTick: minDecisecond,
+            maxTick: maxDecisecond
+        )
+        return (
+            overlaySamplesByDecisecond: overlaySamples,
+            bucketsBySecond: bucketsBySecond
+        )
+    }
+
     nonisolated func buildFeatureBuckets(from observations: [TelemetryObservation]) -> [Int: FeatureBucket] {
         var buckets: [Int: FeatureBucket] = [:]
 
@@ -81,25 +213,12 @@ extension BasicTelemetryExtractionService {
             let second = Int(obs.timestampTicks / 10_000_000)
             var bucket = buckets[second] ?? FeatureBucket()
 
-            let tag = obs.channelTag
-            let value = obs.calibratedValue
-
-            if tag.hasSuffix("throttle.position") {
-                bucket.throttleMax = max(bucket.throttleMax, clamp(value, min: 0, max: 1))
-            } else if tag.hasSuffix("brake.position") {
-                bucket.brakeMax = max(bucket.brakeMax, clamp(value, min: 0, max: 1))
-            } else if tag.hasSuffix("enginespeed") || tag.hasSuffix(".rpm") {
-                let rpm = value * 60.0 / (2.0 * Double.pi)
-                bucket.rpmMax = max(bucket.rpmMax, rpm)
-            } else if tag.contains("accelerometer.vehicle.x") || tag.contains("lateralacceleration") {
-                let g = abs(value / 9.80665)
-                bucket.latAbsMaxG = max(bucket.latAbsMaxG, g)
-            } else if tag.contains("accelerometer.vehicle.y") || tag.contains("longitudinalacceleration") {
-                let g = abs(value / 9.80665)
-                bucket.lonAbsMaxG = max(bucket.lonAbsMaxG, g)
-            } else if tag.hasSuffix("channel.speed") || tag.hasSuffix("location.speed") || tag.hasSuffix("gps.speed") {
-                let mps = max(0, value)
-                bucket.speedMaxMps = max(bucket.speedMaxMps, mps)
+            if let signalKind = signalKind(for: obs.channelTag, channelID: obs.channelID) {
+                applyToFeatureBucket(
+                    bucket: &bucket,
+                    signalKind: signalKind,
+                    calibratedValue: obs.calibratedValue
+                )
             }
 
             bucket.sampleCount += 1
@@ -114,38 +233,38 @@ extension BasicTelemetryExtractionService {
 
         var partialByDecisecond: [Int: PartialOverlaySample] = [:]
         partialByDecisecond.reserveCapacity(observations.count / 4)
+        var minTick: Int?
+        var maxTick: Int?
 
         for obs in observations {
             let decisecond = Int(obs.timestampTicks / 1_000_000)
             var partial = partialByDecisecond[decisecond] ?? PartialOverlaySample()
-            let tag = obs.channelTag
-            let value = obs.calibratedValue
-
-            if tag.hasSuffix("throttle.position") {
-                partial.throttle = clamp(value, min: 0, max: 1)
-            } else if tag.hasSuffix("brake.position") {
-                partial.brake = clamp(value, min: 0, max: 1)
-            } else if tag.hasSuffix("enginespeed") || tag.hasSuffix(".rpm") {
-                partial.rpm = value * 60.0 / (2.0 * Double.pi)
-            } else if tag == "com.cosworth.channel.gear" || tag.hasSuffix(".gear") {
-                partial.gear = Int(value.rounded())
-            } else if tag.hasSuffix("channel.speed") || tag.hasSuffix("location.speed") || tag.hasSuffix("gps.speed") {
-                partial.speedMps = max(0, value)
-            } else if tag.contains("accelerometer.vehicle.x") || tag.contains("lateralacceleration") {
-                partial.latG = value / 9.80665
-            } else if tag.contains("accelerometer.vehicle.y") || tag.contains("longitudinalacceleration") {
-                partial.lonG = value / 9.80665
-            } else if (tag.contains("steering") && tag.contains("angle")) || obs.channelID == 43 {
-                partial.steeringDeg = normalizeSteeringDegrees(value)
+            if let signalKind = signalKind(for: obs.channelTag, channelID: obs.channelID) {
+                applyToOverlay(
+                    partial: &partial,
+                    signalKind: signalKind,
+                    calibratedValue: obs.calibratedValue
+                )
             }
 
             partialByDecisecond[decisecond] = partial
+            minTick = min(minTick ?? decisecond, decisecond)
+            maxTick = max(maxTick ?? decisecond, decisecond)
         }
 
-        guard let minTick = partialByDecisecond.keys.min(),
-              let maxTick = partialByDecisecond.keys.max() else {
-            return [:]
-        }
+        return finalizeOverlaySamples(
+            partialByDecisecond: partialByDecisecond,
+            minTick: minTick,
+            maxTick: maxTick
+        )
+    }
+
+    nonisolated private func finalizeOverlaySamples(
+        partialByDecisecond: [Int: PartialOverlaySample],
+        minTick: Int?,
+        maxTick: Int?
+    ) -> [Int: OverlayTelemetrySample] {
+        guard let minTick, let maxTick else { return [:] }
 
         var output: [Int: OverlayTelemetrySample] = [:]
         output.reserveCapacity(maxTick - minTick + 1)
@@ -159,6 +278,85 @@ extension BasicTelemetryExtractionService {
         }
 
         return stabilizeNeutralGearBlips(output, minTick: minTick, maxTick: maxTick)
+    }
+
+    nonisolated private func signalKind(for channelTag: String, channelID: UInt16) -> TelemetrySignalKind? {
+        if channelTag.hasSuffix("throttle.position") {
+            return .throttle
+        }
+        if channelTag.hasSuffix("brake.position") {
+            return .brake
+        }
+        if channelTag.hasSuffix("enginespeed") || channelTag.hasSuffix(".rpm") {
+            return .rpm
+        }
+        if channelTag == "com.cosworth.channel.gear" || channelTag.hasSuffix(".gear") {
+            return .gear
+        }
+        if channelTag.hasSuffix("channel.speed") || channelTag.hasSuffix("location.speed") || channelTag.hasSuffix("gps.speed") {
+            return .speed
+        }
+        if channelTag.contains("accelerometer.vehicle.x") || channelTag.contains("lateralacceleration") {
+            return .latAccel
+        }
+        if channelTag.contains("accelerometer.vehicle.y") || channelTag.contains("longitudinalacceleration") {
+            return .lonAccel
+        }
+        if (channelTag.contains("steering") && channelTag.contains("angle")) || channelID == 43 {
+            return .steering
+        }
+        return nil
+    }
+
+    nonisolated private func applyToOverlay(
+        partial: inout PartialOverlaySample,
+        signalKind: TelemetrySignalKind,
+        calibratedValue: Double
+    ) {
+        switch signalKind {
+        case .throttle:
+            partial.throttle = clamp(calibratedValue, min: 0, max: 1)
+        case .brake:
+            partial.brake = clamp(calibratedValue, min: 0, max: 1)
+        case .rpm:
+            partial.rpm = calibratedValue * 60.0 / (2.0 * Double.pi)
+        case .gear:
+            partial.gear = Int(calibratedValue.rounded())
+        case .speed:
+            partial.speedMps = max(0, calibratedValue)
+        case .latAccel:
+            partial.latG = calibratedValue / 9.80665
+        case .lonAccel:
+            partial.lonG = calibratedValue / 9.80665
+        case .steering:
+            partial.steeringDeg = normalizeSteeringDegrees(calibratedValue)
+        }
+    }
+
+    nonisolated private func applyToFeatureBucket(
+        bucket: inout FeatureBucket,
+        signalKind: TelemetrySignalKind,
+        calibratedValue: Double
+    ) {
+        switch signalKind {
+        case .throttle:
+            bucket.throttleMax = max(bucket.throttleMax, clamp(calibratedValue, min: 0, max: 1))
+        case .brake:
+            bucket.brakeMax = max(bucket.brakeMax, clamp(calibratedValue, min: 0, max: 1))
+        case .rpm:
+            let rpm = calibratedValue * 60.0 / (2.0 * Double.pi)
+            bucket.rpmMax = max(bucket.rpmMax, rpm)
+        case .speed:
+            bucket.speedMaxMps = max(bucket.speedMaxMps, max(0, calibratedValue))
+        case .latAccel:
+            let g = abs(calibratedValue / 9.80665)
+            bucket.latAbsMaxG = max(bucket.latAbsMaxG, g)
+        case .lonAccel:
+            let g = abs(calibratedValue / 9.80665)
+            bucket.lonAbsMaxG = max(bucket.lonAbsMaxG, g)
+        case .gear, .steering:
+            break
+        }
     }
 
     nonisolated func clamp(_ value: Double, min: Double, max: Double) -> Double {

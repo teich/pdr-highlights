@@ -52,7 +52,12 @@ extension BasicTelemetryExtractionService {
         return (stbl, stsz, stsc, stsd, stts)
     }
 
-    nonisolated func extractPacketPreview(inTelemetryTrak trak: MP4BoxHeader, data: Data, maxSamples: Int = 2000) throws -> PacketPreviewResult {
+    nonisolated func extractPacketPreview(
+        inTelemetryTrak trak: MP4BoxHeader,
+        data: Data,
+        maxSamples: Int = 2000,
+        includePreviewLines: Bool = false
+    ) throws -> PacketPreviewResult {
         let (stbl, stsz, stsc, _, stts) = try telemetrySampleTables(inTelemetryTrak: trak, data: data)
         let chunkBox = try firstChild(named: "stco", in: stbl, data: data)
             ?? firstChild(named: "co64", in: stbl, data: data)
@@ -86,7 +91,7 @@ extension BasicTelemetryExtractionService {
             )
 
             for packet in parsed {
-                if packetLines.count < 12 {
+                if includePreviewLines, packetLines.count < 12 {
                     let payloadPreview = packet.payload.prefix(8).map { String(format: "%02X", $0) }.joined()
                     let headerSeconds = Double(packet.timestampTicks) / 10_000_000.0
                     let ptsPart = packet.samplePTSSeconds.map { String(format: "pts=%.6f", $0) } ?? "pts=na"

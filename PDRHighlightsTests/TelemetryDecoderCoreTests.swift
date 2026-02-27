@@ -74,6 +74,97 @@ struct TelemetryDecoderCoreTests {
         #expect(observations[0].calibratedValue == 9)
     }
 
+    @Test("aggregate decode matches legacy observation pipeline")
+    func aggregateDecodeMatchesLegacyPipeline() {
+        let channels = [
+            channel(id: 1, tag: "com.cosworth.channel.speed", calibration: .none),
+            channel(id: 2, tag: "com.cosworth.channel.throttle.position", calibration: .none),
+            channel(id: 3, tag: "com.cosworth.channel.brake.position", calibration: .none),
+            channel(id: 4, tag: "com.cosworth.channel.gear", calibration: .none),
+        ]
+        let metadata = metadataFor(
+            channels: channels,
+            rateDefinitions: [
+                RateDefinition(
+                    intervalTicks: 10,
+                    channels: [
+                        RateChannelDefinition(channelID: 1, rawType: 2),
+                        RateChannelDefinition(channelID: 2, rawType: 2),
+                        RateChannelDefinition(channelID: 3, rawType: 2),
+                        RateChannelDefinition(channelID: 4, rawType: 2),
+                    ]
+                ),
+            ],
+            fastestIntervalTicks: 10
+        )
+        let resolved = ResolvedChannels(
+            channelIDsByKey: [
+                .speed: 1,
+                .throttle: 2,
+                .brake: 3,
+                .gear: 4,
+            ],
+            summaryLines: []
+        )
+        let packet = PacketRecord(
+            timestampTicks: 10,
+            flags: 0,
+            payload: Data([
+                10, 220, 0, 2, // tick 0: speed, throttle, brake, gear
+                14, 250, 0, 13, // tick 1
+                18, 255, 5, 3, // tick 2
+            ]),
+            sampleIndex: 0,
+            samplePTSSeconds: nil
+        )
+
+        let aggregates = service.decodeTelemetryAggregates(
+            packetRecords: [packet],
+            metadata: metadata,
+            resolved: resolved,
+            maxPackets: 1,
+            includeFeatureBuckets: true
+        )
+        let observations = service.decodeObservations(
+            packetRecords: [packet],
+            metadata: metadata,
+            resolved: resolved,
+            maxPackets: 1
+        )
+        let expectedOverlay = service.buildOverlaySamplesByDecisecond(observations: observations)
+        let expectedBuckets = service.buildFeatureBuckets(from: observations)
+
+        #expect(aggregates.overlaySamplesByDecisecond.count == expectedOverlay.count)
+        #expect(aggregates.bucketsBySecond.count == expectedBuckets.count)
+        for (tick, sample) in expectedOverlay {
+            guard let actual = aggregates.overlaySamplesByDecisecond[tick] else {
+                Issue.record("Missing aggregate overlay sample at tick \(tick)")
+                continue
+            }
+            #expect(abs(actual.speedMps - sample.speedMps) < 0.000_001)
+            #expect(abs(actual.throttle - sample.throttle) < 0.000_001)
+            #expect(abs(actual.brake - sample.brake) < 0.000_001)
+            #expect(abs(actual.rpm - sample.rpm) < 0.000_001)
+            #expect(actual.gear == sample.gear)
+            #expect(abs(actual.latG - sample.latG) < 0.000_001)
+            #expect(abs(actual.lonG - sample.lonG) < 0.000_001)
+            #expect(abs(actual.steeringDeg - sample.steeringDeg) < 0.000_001)
+        }
+        for (second, bucket) in expectedBuckets {
+            guard let actual = aggregates.bucketsBySecond[second] else {
+                Issue.record("Missing aggregate feature bucket at second \(second)")
+                continue
+            }
+            #expect(abs(actual.speedMaxMps - bucket.speedMaxMps) < 0.000_001)
+            #expect(abs(actual.throttleMax - bucket.throttleMax) < 0.000_001)
+            #expect(abs(actual.brakeMax - bucket.brakeMax) < 0.000_001)
+            #expect(abs(actual.rpmMax - bucket.rpmMax) < 0.000_001)
+            #expect(abs(actual.latAbsMaxG - bucket.latAbsMaxG) < 0.000_001)
+            #expect(abs(actual.lonAbsMaxG - bucket.lonAbsMaxG) < 0.000_001)
+            #expect(actual.sampleCount == bucket.sampleCount)
+        }
+    }
+
     @Test("applyCalibration handles numeric, bitfield, and none")
     func applyCalibrationVariants() {
         let numericChannel = channel(

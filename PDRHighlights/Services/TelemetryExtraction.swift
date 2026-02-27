@@ -86,17 +86,20 @@ private struct TelemetryDecodeLimits {
     let maxSamples: Int
     let maxPackets: Int
     let includeHighlightPlanningInputs: Bool
+    let includeTimingDebugData: Bool
 
     nonisolated static let full = TelemetryDecodeLimits(
         maxSamples: 2_000,
         maxPackets: 2_500,
-        includeHighlightPlanningInputs: true
+        includeHighlightPlanningInputs: true,
+        includeTimingDebugData: true
     )
 
     nonisolated static let quickScan = TelemetryDecodeLimits(
         maxSamples: 700,
         maxPackets: 2_000,
-        includeHighlightPlanningInputs: false
+        includeHighlightPlanningInputs: false,
+        includeTimingDebugData: false
     )
 }
 
@@ -135,21 +138,21 @@ struct BasicTelemetryExtractionService: TelemetryExtractionService {
         let parsed = try parseTelemetryData(from: inputURL, limits: .quickScan)
         let overlaySamplesByDecisecond = parsed.overlaySamplesByDecisecond
 
-        let maxSpeedMps = overlaySamplesByDecisecond.values.map(\.speedMps).max() ?? 0
-        let maxRPM = overlaySamplesByDecisecond.values.map(\.rpm).max() ?? 0
+        var maxSpeedMps = 0.0
+        var maxRPM = 0.0
         var peakCombinedGTick: Int?
-        let maxCombinedG = overlaySamplesByDecisecond.reduce(into: 0.0) { acc, pair in
-            let tick = pair.key
-            let sample = pair.value
+        var maxCombinedG = 0.0
+        var wotTicks = 0
+        for (tick, sample) in overlaySamplesByDecisecond {
+            maxSpeedMps = max(maxSpeedMps, sample.speedMps)
+            maxRPM = max(maxRPM, sample.rpm)
             let g = hypot(sample.latG, sample.lonG)
-            if g > acc {
-                acc = g
+            if g > maxCombinedG {
+                maxCombinedG = g
                 peakCombinedGTick = tick
             }
-        }
-        let wotTicks = overlaySamplesByDecisecond.values.reduce(into: 0) { acc, sample in
             if sample.throttle >= 0.98, sample.brake <= 0.05 {
-                acc += 1
+                wotTicks += 1
             }
         }
 
@@ -218,22 +221,27 @@ struct BasicTelemetryExtractionService: TelemetryExtractionService {
             let preview = try extractPacketPreview(
                 inTelemetryTrak: telemetryTrack,
                 data: data,
-                maxSamples: limits.maxSamples
+                maxSamples: limits.maxSamples,
+                includePreviewLines: false
             )
             let resolver = ChannelResolver(channelsByID: metadata.channelsByID)
             let resolved = resolver.resolveRequiredChannels()
-            let observations = decodeObservations(
+            let decoded = decodeTelemetryAggregates(
                 packetRecords: preview.packetRecords,
                 metadata: metadata,
                 resolved: resolved,
-                maxPackets: limits.maxPackets
+                maxPackets: limits.maxPackets,
+                includeFeatureBuckets: limits.includeHighlightPlanningInputs
             )
-            let overlaySamplesByDecisecond = buildOverlaySamplesByDecisecond(observations: observations)
-            let headerMinusPTSSeconds = estimateHeaderMinusPTSSeconds(packetRecords: preview.packetRecords)
+            let overlaySamplesByDecisecond = decoded.overlaySamplesByDecisecond
+            let packetRecordsForOutput = limits.includeTimingDebugData ? preview.packetRecords : []
+            let headerMinusPTSSeconds = limits.includeTimingDebugData
+                ? estimateHeaderMinusPTSSeconds(packetRecords: preview.packetRecords)
+                : nil
 
             let contiguousBuckets: [TimestampedFeatureBucket]
             if limits.includeHighlightPlanningInputs {
-                let buckets = buildFeatureBuckets(from: observations)
+                let buckets = decoded.bucketsBySecond
                 contiguousBuckets = buildContiguousBuckets(buckets: buckets)
             } else {
                 contiguousBuckets = []
@@ -242,7 +250,7 @@ struct BasicTelemetryExtractionService: TelemetryExtractionService {
             return ParsedTelemetryData(
                 inputURL: inputURL,
                 fileSizeBytes: fileSizeBytes,
-                packetRecords: preview.packetRecords,
+                packetRecords: packetRecordsForOutput,
                 headerMinusPTSSeconds: headerMinusPTSSeconds,
                 overlaySamplesByDecisecond: overlaySamplesByDecisecond,
                 contiguousBuckets: contiguousBuckets

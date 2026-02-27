@@ -371,15 +371,41 @@ struct ExportService {
         if fm.fileExists(atPath: finalURL.path) {
             _ = try fm.replaceItemAt(finalURL, withItemAt: tempURL, backupItemName: nil, options: [])
         } else {
-            try fm.moveItem(at: tempURL, to: finalURL)
+            do {
+                try fm.moveItem(at: tempURL, to: finalURL)
+            } catch {
+                guard isCrossVolumeMoveError(error) else {
+                    throw error
+                }
+
+                try fm.copyItem(at: tempURL, to: finalURL)
+                try removeIfExists(at: tempURL)
+            }
         }
     }
 
     private func temporaryExportURL(for outputURL: URL) -> URL {
-        let directory = outputURL.deletingLastPathComponent()
-        let fileName = outputURL.lastPathComponent
+        let directory = FileManager.default.temporaryDirectory
+        let stem = outputURL.deletingPathExtension().lastPathComponent
+        let ext = outputURL.pathExtension
         let token = UUID().uuidString
-        return directory.appendingPathComponent(".\(fileName).\(token).partial")
+        let tempName = ext.isEmpty
+            ? "\(stem).\(token).partial"
+            : "\(stem).\(token).\(ext)"
+        return directory.appendingPathComponent(tempName, isDirectory: false)
+    }
+
+    private func isCrossVolumeMoveError(_ error: Error) -> Bool {
+        let nsError = error as NSError
+        if nsError.domain == NSPOSIXErrorDomain, nsError.code == EXDEV {
+            return true
+        }
+        guard nsError.domain == NSCocoaErrorDomain,
+            let underlying = nsError.userInfo[NSUnderlyingErrorKey] as? NSError
+        else {
+            return false
+        }
+        return underlying.domain == NSPOSIXErrorDomain && underlying.code == EXDEV
     }
 
     private func removeIfExists(at url: URL) throws {
