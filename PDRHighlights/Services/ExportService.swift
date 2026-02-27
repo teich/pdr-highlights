@@ -2,6 +2,40 @@ import AVFoundation
 import CoreImage
 import Foundation
 
+protocol ExportServicing {
+    func exportFullVideo(
+        inputURL: URL,
+        outputURL: URL,
+        onProgress: @escaping (Double) -> Void
+    ) async throws
+
+    func exportFullVideoWithOverlay(
+        inputURL: URL,
+        overlaySamplesByDecisecond: [Int: OverlayTelemetrySample],
+        overlayOptions: HighlightsOverlayOptions,
+        outputURL: URL,
+        onProgress: @escaping (Double) -> Void
+    ) async throws
+
+    func exportHighlightsReel(
+        inputs: [HighlightsReelInput],
+        overlayOptions: HighlightsOverlayOptions,
+        outputURL: URL,
+        onProgress: @escaping (Double) -> Void
+    ) async throws
+
+    func buildOutputURL(
+        for input: URL,
+        mode: ProcessingMode,
+        outputTarget: OutputTarget,
+        isSingleInput: Bool,
+        usedOutputPaths: inout Set<String>
+    ) throws -> URL
+
+    func buildHighlightsReelOutputURL(from outputTarget: OutputTarget) throws -> URL
+    func defaultHighlightsReelOutputName(for inputs: [URL]) -> String
+}
+
 enum OutputTarget {
     case singleFile(URL)
     case folder(URL)
@@ -62,6 +96,46 @@ struct ExportService {
         let outputType: AVFileType = session.supportedFileTypes.contains(.mp4)
             ? .mp4
             : (session.supportedFileTypes.first ?? .mp4)
+
+        try await export(session, to: outputURL, as: outputType, onProgress: onProgress)
+    }
+
+    func exportFullVideoWithOverlay(
+        inputURL: URL,
+        overlaySamplesByDecisecond: [Int: OverlayTelemetrySample],
+        overlayOptions: HighlightsOverlayOptions,
+        outputURL: URL,
+        onProgress: @escaping (Double) -> Void
+    ) async throws {
+        let asset = AVURLAsset(url: inputURL)
+        let duration = try await asset.load(.duration)
+        let videoTracks = try await asset.loadTracks(withMediaType: .video)
+        guard !videoTracks.isEmpty else {
+            throw ExportError.missingVideoTrack
+        }
+
+        guard let session = AVAssetExportSession(asset: asset, presetName: AVAssetExportPresetHighestQuality) else {
+            throw ExportError.exportSessionUnavailable
+        }
+
+        session.shouldOptimizeForNetworkUse = false
+        let outputType: AVFileType = session.supportedFileTypes.contains(.mp4)
+            ? .mp4
+            : (session.supportedFileTypes.first ?? .mp4)
+        session.videoComposition = try await buildHighlightOverlayComposition(
+            asset: asset,
+            timelineSegments: [
+                HighlightTimelineSegment(
+                    outputStartSeconds: 0,
+                    outputEndSeconds: max(0.001, duration.seconds),
+                    sourceStartSeconds: 0,
+                    sampleSourceIndex: 0
+                )
+            ],
+            sampleSources: [overlaySamplesByDecisecond],
+            sampleSourceLabels: [inputURL.lastPathComponent],
+            overlayOptions: overlayOptions
+        )
 
         try await export(session, to: outputURL, as: outputType, onProgress: onProgress)
     }
@@ -286,3 +360,5 @@ struct ExportService {
         return "highlights.reel.mp4"
     }
 }
+
+extension ExportService: ExportServicing {}

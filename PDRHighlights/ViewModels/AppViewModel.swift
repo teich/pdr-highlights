@@ -42,9 +42,9 @@ final class AppViewModel {
     private(set) var excludedHighlightSegmentsByPath: [String: Set<PlannedSegmentKey>] = [:]
     private(set) var thumbnailByPath: [String: NSImage] = [:]
 
-    @ObservationIgnored private let telemetryExtractor: TelemetryExtractionService = BasicTelemetryExtractionService()
+    @ObservationIgnored private let telemetryExtractor: TelemetryExtractionService
     @ObservationIgnored private let fileDiscoveryService = MP4DiscoveryService()
-    @ObservationIgnored private let exportService: ExportService
+    @ObservationIgnored private let exportService: any ExportServicing
     @ObservationIgnored private let thumbnailService = ThumbnailService()
     @ObservationIgnored private let maxConcurrentQuickScans = 2
     @ObservationIgnored private let maxConcurrentHighlightPreviews = 1
@@ -70,9 +70,12 @@ final class AppViewModel {
         return formatter
     }()
 
-    init() {
-        let outputPathService = OutputPathService()
-        self.exportService = ExportService(outputPathService: outputPathService)
+    init(
+        telemetryExtractor: TelemetryExtractionService? = nil,
+        exportService: (any ExportServicing)? = nil
+    ) {
+        self.telemetryExtractor = telemetryExtractor ?? BasicTelemetryExtractionService()
+        self.exportService = exportService ?? ExportService(outputPathService: OutputPathService())
         self.overlayTimeOffsetMilliseconds = UserDefaults.standard.object(forKey: PreferencesKey.overlayTimeOffsetMilliseconds) as? Double ?? 650
         self.isOverlayTimingDebugHUDEnabled = UserDefaults.standard.object(forKey: PreferencesKey.overlayTimingDebugHUDEnabled) as? Bool ?? false
     }
@@ -628,7 +631,7 @@ final class AppViewModel {
         }
     }
 
-    private func runFullExports(inputs: [URL], outputTarget: OutputTarget) async {
+    func runFullExports(inputs: [URL], outputTarget: OutputTarget) async {
         let total = Double(inputs.count)
         var successCount = 0
         var failureCount = 0
@@ -650,8 +653,15 @@ final class AppViewModel {
                     isSingleInput: inputs.count == 1,
                     usedOutputPaths: &usedOutputPaths
                 )
-                try await exportService.exportFullVideo(
+                let telemetry = try await extractTelemetryOffMain(from: input, filterMode: .onlyBest)
+                let overlayOptions = HighlightsOverlayOptions(
+                    timeOffsetSeconds: overlayTimeOffsetMilliseconds / 1000.0,
+                    debugHUDEnabled: false
+                )
+                try await exportService.exportFullVideoWithOverlay(
                     inputURL: input,
+                    overlaySamplesByDecisecond: telemetry.overlaySamplesByDecisecond,
+                    overlayOptions: overlayOptions,
                     outputURL: outputURL,
                     onProgress: { [weak self] pct in
                         self?.updateExportProgress(
