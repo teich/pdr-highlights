@@ -55,6 +55,7 @@ final class AppViewModel {
     @ObservationIgnored private var quickScanTasksByPath: [String: Task<Void, Never>] = [:]
     @ObservationIgnored private var highlightPreviewTasksByPath: [String: Task<Void, Never>] = [:]
     @ObservationIgnored private var thumbnailTasksByPath: [String: Task<Void, Never>] = [:]
+    @ObservationIgnored private var processingTask: Task<Void, Never>?
 
     @ObservationIgnored private static let durationFormatter: DateComponentsFormatter = {
         let formatter = DateComponentsFormatter()
@@ -430,9 +431,17 @@ final class AppViewModel {
             return
         }
 
-        Task {
-            await runProcessing(for: selected, mode: selectedMode, outputTarget: outputTarget)
+        processingTask = Task { [weak self] in
+            guard let self else { return }
+            await self.runProcessing(for: selected, mode: selectedMode, outputTarget: outputTarget)
+            self.processingTask = nil
         }
+    }
+
+    func cancelProcessing() {
+        guard isProcessing else { return }
+        statusMessage = "Canceling export…"
+        processingTask?.cancel()
     }
 
     // MARK: - Queue Management
@@ -621,6 +630,7 @@ final class AppViewModel {
 
         defer {
             isProcessing = false
+            activeFileName = nil
         }
 
         switch mode {
@@ -637,8 +647,13 @@ final class AppViewModel {
         var failureCount = 0
         var exportedURLs: [URL] = []
         var usedOutputPaths: Set<String> = []
+        var didCancel = false
 
         for (index, input) in inputs.enumerated() {
+            if Task.isCancelled {
+                didCancel = true
+                break
+            }
             let sequence = index + 1
             activeFileName = input.lastPathComponent
             statusMessage = "Processing \(input.lastPathComponent) (\(sequence)/\(inputs.count))"
@@ -646,6 +661,7 @@ final class AppViewModel {
             let fileWeight = 1.0 / total
 
             do {
+                try Task.checkCancellation()
                 let outputURL = try exportService.buildOutputURL(
                     for: input,
                     mode: .full,
@@ -674,15 +690,33 @@ final class AppViewModel {
                         )
                     }
                 )
+                try Task.checkCancellation()
                 exportedURLs.append(outputURL)
                 successCount += 1
                 progress = Double(sequence) / total
                 statusMessage = "Exported: \(outputURL.lastPathComponent)"
+            } catch is CancellationError {
+                didCancel = true
+                break
             } catch {
                 failureCount += 1
                 progress = Double(sequence) / total
                 statusMessage = "Skipped \(input.lastPathComponent): \(error.localizedDescription)"
             }
+        }
+
+        if didCancel || Task.isCancelled {
+            if successCount > 0 {
+                statusMessage = "Export canceled after \(successCount) file(s)"
+                presentCompletion(
+                    title: "Export Canceled",
+                    message: "Canceled after exporting \(successCount) file(s).",
+                    outputURLs: exportedURLs
+                )
+            } else {
+                statusMessage = "Export canceled"
+            }
+            return
         }
 
         progress = 1
@@ -705,6 +739,7 @@ final class AppViewModel {
 
     private func runHighlightsReelExport(inputs: [URL], outputTarget: OutputTarget) async {
         do {
+            try Task.checkCancellation()
             let outputURL = try exportService.buildHighlightsReelOutputURL(from: outputTarget)
             var reelInputs: [HighlightsReelInput] = []
             var previewLines: [String] = []
@@ -714,6 +749,7 @@ final class AppViewModel {
             )
 
             for (index, input) in inputs.enumerated() {
+                try Task.checkCancellation()
                 let sequence = index + 1
                 activeFileName = input.lastPathComponent
                 statusMessage = "Analyzing \(input.lastPathComponent) (\(sequence)/\(inputs.count))"
@@ -747,6 +783,7 @@ final class AppViewModel {
 
                 let completedProgress = Double(sequence) / Double(max(1, inputs.count))
                 progress = 0.05 + (completedProgress * 0.35)
+                try Task.checkCancellation()
                 await Task.yield()
             }
 
@@ -754,6 +791,7 @@ final class AppViewModel {
             let previewText = previewLines.joined(separator: "\n")
             progress = 0.45
 
+            try Task.checkCancellation()
             guard !reelInputs.isEmpty else {
                 throw ExportError.noHighlightsSelected
             }
@@ -771,6 +809,7 @@ final class AppViewModel {
                 }
             )
 
+            try Task.checkCancellation()
             progress = 1
             statusMessage = "Done: \(outputURL.lastPathComponent)"
             presentCompletion(
@@ -778,6 +817,8 @@ final class AppViewModel {
                 message: "Created one highlights reel from \(inputs.count) selected file(s).",
                 outputURLs: [outputURL]
             )
+        } catch is CancellationError {
+            statusMessage = "Highlights reel export canceled"
         } catch {
             progress = 1
             statusMessage = "Highlights reel failed: \(error.localizedDescription)"
@@ -789,9 +830,15 @@ final class AppViewModel {
         filterMode: HighlightFilterMode
     ) async throws -> TelemetrySession {
         let extractor = telemetryExtractor
-        return try await Task.detached(priority: .utility) {
-            try await extractor.extract(from: input, filterMode: filterMode)
-        }.value
+        let extractionTask = Task.detached(priority: .utility) {
+            try Task.checkCancellation()
+            return try await extractor.extract(from: input, filterMode: filterMode)
+        }
+        return try await withTaskCancellationHandler {
+            try await extractionTask.value
+        } onCancel: {
+            extractionTask.cancel()
+        }
     }
 
     private func extractTelemetryForFilterWithTieringOffMain(

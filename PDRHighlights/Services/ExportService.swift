@@ -305,13 +305,21 @@ struct ExportService {
                 }
             }
         }
+        let exportSession = session
 
         do {
-            try await session.export(to: outputURL, as: outputType)
+            try await withTaskCancellationHandler {
+                try await exportSession.export(to: outputURL, as: outputType)
+            } onCancel: {
+                exportSession.cancelExport()
+            }
             onProgress(1)
             monitor.cancel()
         } catch {
             monitor.cancel()
+            if Task.isCancelled {
+                throw CancellationError()
+            }
             throw error
         }
     }

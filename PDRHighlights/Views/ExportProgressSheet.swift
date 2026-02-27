@@ -32,6 +32,12 @@ struct ExportProgressSheet: View {
 
                 Spacer()
 
+                if viewModel.isProcessing {
+                    Button("Cancel Export", role: .destructive) {
+                        viewModel.cancelProcessing()
+                    }
+                }
+
                 Button("OK") {
                     isPresented = false
                     viewModel.dismissCompletionAlert()
