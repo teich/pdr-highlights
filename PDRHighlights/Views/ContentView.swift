@@ -6,6 +6,7 @@ struct ContentView: View {
     @State private var tableSelection: Set<String> = []
     @State private var previewPlayer: AVPlayer?
     @State private var previewPathKey: String?
+    @State private var previewClipStopObserver: Any?
     @State private var selectedHighlightSegmentIndex: Int?
     @State private var isExportModalPresented = false
     @State private var hoveredPathKey: String?
@@ -25,7 +26,7 @@ struct ContentView: View {
                 timelineBars: timelineBars,
                 isHighlightAnalysisInProgress: isHighlightAnalysisInProgress,
                 selectedHighlightSegmentIndex: $selectedHighlightSegmentIndex,
-                onSeekPreview: { seekPreview(to: $0) },
+                onPlayPreviewSegment: { playPreview(segment: $0) },
                 onToggleHighlightSegmentInclusion: { segment in
                     guard let pathKey = primarySelectedFile?.pathKey else { return }
                     viewModel.toggleHighlightSegmentIncluded(pathKey: pathKey, segment: segment)
@@ -75,6 +76,7 @@ struct ContentView: View {
             }
         }
         .onDisappear {
+            clearPreviewClipStopObserver()
             previewPlayer?.pause()
         }
         .sheet(isPresented: $isExportModalPresented) {
@@ -147,6 +149,7 @@ struct ContentView: View {
 
     private func refreshPreviewPlayerIfNeeded() {
         guard let file = primarySelectedFile else {
+            clearPreviewClipStopObserver()
             previewPathKey = nil
             previewPlayer?.pause()
             previewPlayer = nil
@@ -156,6 +159,7 @@ struct ContentView: View {
         if previewPathKey == file.pathKey { return }
 
         previewPathKey = file.pathKey
+        clearPreviewClipStopObserver()
         previewPlayer?.pause()
         previewPlayer = AVPlayer(url: file.url)
     }
@@ -172,10 +176,38 @@ struct ContentView: View {
         selectedHighlightSegmentIndex = nil
     }
 
-    private func seekPreview(to second: Int) {
+    private func playPreview(segment: PlannedSegment) {
         guard let previewPlayer else { return }
-        let time = CMTime(seconds: Double(max(0, second)), preferredTimescale: 600)
-        previewPlayer.seek(to: time, toleranceBefore: .zero, toleranceAfter: .zero)
+        clearPreviewClipStopObserver()
+
+        let clipStart = Double(max(0, segment.startSecond))
+        let clipEnd = max(clipStart, Double(max(segment.endSecond, segment.startSecond)) + 1)
+        let startTime = CMTime(seconds: clipStart, preferredTimescale: 600)
+        let endTime = CMTime(seconds: clipEnd, preferredTimescale: 600)
+
+        previewClipStopObserver = previewPlayer.addPeriodicTimeObserver(
+            forInterval: CMTime(seconds: 0.05, preferredTimescale: 600),
+            queue: .main
+        ) { [endTime] time in
+            guard time >= endTime else { return }
+            previewPlayer.pause()
+            previewPlayer.seek(to: endTime, toleranceBefore: .zero, toleranceAfter: .zero)
+            clearPreviewClipStopObserver()
+        }
+
+        previewPlayer.seek(to: startTime, toleranceBefore: .zero, toleranceAfter: .zero) { finished in
+            guard finished else { return }
+            previewPlayer.play()
+        }
+    }
+
+    private func clearPreviewClipStopObserver() {
+        guard let previewClipStopObserver, let previewPlayer else {
+            self.previewClipStopObserver = nil
+            return
+        }
+        previewPlayer.removeTimeObserver(previewClipStopObserver)
+        self.previewClipStopObserver = nil
     }
 }
 

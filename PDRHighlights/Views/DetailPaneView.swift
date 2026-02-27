@@ -11,7 +11,7 @@ struct DetailPaneView: View {
     var timelineBars: [TimelineBar]
     var isHighlightAnalysisInProgress: Bool
     @Binding var selectedHighlightSegmentIndex: Int?
-    var onSeekPreview: (Int) -> Void
+    var onPlayPreviewSegment: (PlannedSegment) -> Void
     var onToggleHighlightSegmentInclusion: (PlannedSegment) -> Void
 
     var body: some View {
@@ -86,7 +86,7 @@ struct DetailPaneView: View {
 
                             Button {
                                 selectedHighlightSegmentIndex = index
-                                onSeekPreview(bar.segment.startSecond)
+                                onPlayPreviewSegment(bar.segment)
                             } label: {
                                 Color.clear
                                     .frame(width: hitWidth, height: timelineBarHeight)
