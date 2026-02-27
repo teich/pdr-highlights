@@ -12,13 +12,15 @@ final class AppViewModel {
         static let overlayTimingDebugHUDEnabled = "overlayTimingDebugHUDEnabled"
     }
 
+    private static let defaultReadyMessage = "Drop MP4 files to begin"
+
     var selectedMode: ProcessingMode = .highlights
     var selectedHighlightFilterMode: HighlightFilterMode = .onlyBest
     var droppedFiles: [DroppedFileItem] = []
     var isDropTargeted = false
     var isProcessing = false
     var progress: Double = 0
-    var statusMessage = "Drop MP4 files to begin"
+    var statusMessage = AppViewModel.defaultReadyMessage
     var activeFileName: String?
     var highlightSegmentLines: [String] = []
     var highlightSegmentPreviewText = ""
@@ -48,6 +50,7 @@ final class AppViewModel {
     @ObservationIgnored private let thumbnailService = ThumbnailService()
     @ObservationIgnored private let maxConcurrentQuickScans = 2
     @ObservationIgnored private let maxConcurrentHighlightPreviews = 1
+    @ObservationIgnored private let betaExpirationStatus: BetaExpirationStatus
     @ObservationIgnored private var activeQuickScans = 0
     @ObservationIgnored private var activeHighlightPreviews = 0
     @ObservationIgnored private var pendingQuickScanPaths: [String] = []
@@ -73,12 +76,17 @@ final class AppViewModel {
 
     init(
         telemetryExtractor: TelemetryExtractionService? = nil,
-        exportService: (any ExportServicing)? = nil
+        exportService: (any ExportServicing)? = nil,
+        betaExpirationStatus: BetaExpirationStatus = .unrestricted
     ) {
         self.telemetryExtractor = telemetryExtractor ?? BasicTelemetryExtractionService()
         self.exportService = exportService ?? ExportService(outputPathService: OutputPathService())
+        self.betaExpirationStatus = betaExpirationStatus
         self.overlayTimeOffsetMilliseconds = UserDefaults.standard.object(forKey: PreferencesKey.overlayTimeOffsetMilliseconds) as? Double ?? 650
         self.isOverlayTimingDebugHUDEnabled = UserDefaults.standard.object(forKey: PreferencesKey.overlayTimingDebugHUDEnabled) as? Bool ?? false
+        if self.betaExpirationStatus.isExpired {
+            self.statusMessage = self.betaExpirationMessage
+        }
     }
 
     // MARK: - Computed Properties
@@ -89,6 +97,14 @@ final class AppViewModel {
                 count += 1
             }
         }
+    }
+
+    var isBetaExpired: Bool {
+        betaExpirationStatus.isExpired
+    }
+
+    var betaExpirationMessage: String {
+        betaExpirationStatus.message ?? "This beta build has expired. Install a newer build."
     }
 
     var selectedInputURLs: [URL] {
@@ -199,6 +215,7 @@ final class AppViewModel {
     // MARK: - Public Actions
 
     func addDroppedURLs(_ urls: [URL]) {
+        guard !enforceBetaExpirationIfNeeded() else { return }
         var collected: [URL] = []
 
         for url in urls {
@@ -334,6 +351,7 @@ final class AppViewModel {
     }
 
     func chooseAndAddFiles() {
+        guard !enforceBetaExpirationIfNeeded() else { return }
         let panel = NSOpenPanel()
         panel.canChooseFiles = true
         panel.canChooseDirectories = true
@@ -376,6 +394,7 @@ final class AppViewModel {
     }
 
     func reanalyzeFile(pathKey: String) {
+        guard !enforceBetaExpirationIfNeeded() else { return }
         guard !isProcessing else { return }
         guard let index = droppedFiles.firstIndex(where: { $0.pathKey == pathKey }) else { return }
 
@@ -413,10 +432,13 @@ final class AppViewModel {
         isCompletionAlertPresented = false
         rejectedFileSummaries = []
         isRejectionAlertPresented = false
-        statusMessage = "Drop MP4 files to begin"
+        if !enforceBetaExpirationIfNeeded() {
+            statusMessage = Self.defaultReadyMessage
+        }
     }
 
     func process() {
+        guard !enforceBetaExpirationIfNeeded() else { return }
         guard !isProcessing else { return }
         completionSummary = nil
         isCompletionAlertPresented = false
@@ -580,6 +602,7 @@ final class AppViewModel {
     }
 
     private func updateReadyStatus() {
+        guard !enforceBetaExpirationIfNeeded() else { return }
         let totalCount = droppedFiles.count
         let scannedCount = droppedFiles.reduce(into: 0) { count, file in
             if case .done = file.quickScanStatus { count += 1 }
@@ -591,7 +614,7 @@ final class AppViewModel {
         }
 
         if totalCount == 0 {
-            statusMessage = "Drop MP4 files to begin"
+            statusMessage = Self.defaultReadyMessage
             return
         }
 
@@ -642,6 +665,7 @@ final class AppViewModel {
     }
 
     func runFullExports(inputs: [URL], outputTarget: OutputTarget) async {
+        guard !enforceBetaExpirationIfNeeded() else { return }
         let total = Double(inputs.count)
         var successCount = 0
         var failureCount = 0
@@ -738,6 +762,7 @@ final class AppViewModel {
     }
 
     private func runHighlightsReelExport(inputs: [URL], outputTarget: OutputTarget) async {
+        guard !enforceBetaExpirationIfNeeded() else { return }
         do {
             try Task.checkCancellation()
             let outputURL = try exportService.buildHighlightsReelOutputURL(from: outputTarget)
@@ -1049,5 +1074,12 @@ final class AppViewModel {
             return nil
         }
         return .folder(folderURL)
+    }
+
+    @discardableResult
+    private func enforceBetaExpirationIfNeeded() -> Bool {
+        guard isBetaExpired else { return false }
+        statusMessage = betaExpirationMessage
+        return true
     }
 }

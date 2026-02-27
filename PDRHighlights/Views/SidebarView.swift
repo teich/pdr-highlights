@@ -17,7 +17,7 @@ struct SidebarView: View {
                     }
                 }
                 .frame(width: 24, height: 24)
-                .disabled(viewModel.droppedFiles.isEmpty)
+                .disabled(viewModel.droppedFiles.isEmpty || viewModel.isBetaExpired)
 
                 Text("Include In Export")
                     .font(.subheadline.weight(.semibold))
@@ -47,6 +47,7 @@ struct SidebarView: View {
             }
             .listStyle(.sidebar)
             .onKeyPress(.space) {
+                guard !viewModel.isBetaExpired else { return .ignored }
                 guard let focusedPathKey = tableSelection.first else { return .ignored }
                 viewModel.toggleSelectedFilePathKey(focusedPathKey)
                 return .handled
@@ -60,6 +61,7 @@ struct SidebarView: View {
                 } label: {
                     Label("Add Files", systemImage: "plus")
                 }
+                .disabled(viewModel.isBetaExpired)
 
                 Spacer()
 
@@ -72,13 +74,21 @@ struct SidebarView: View {
         }
         .navigationSplitViewColumnWidth(min: 300, ideal: 340)
         .dropDestination(for: URL.self, action: { dropped, _ in
+            guard !viewModel.isBetaExpired else { return false }
             viewModel.addDroppedURLs(dropped)
             return true
         }, isTargeted: { targeted in
             viewModel.isDropTargeted = targeted
         })
         .overlay {
-            if viewModel.droppedFiles.isEmpty {
+            if viewModel.isBetaExpired {
+                ContentUnavailableView(
+                    "Beta Expired",
+                    systemImage: "hourglass.bottomhalf.filled",
+                    description: Text(viewModel.betaExpirationMessage)
+                )
+                .padding()
+            } else if viewModel.droppedFiles.isEmpty {
                 ContentUnavailableView(
                     "No Files Yet",
                     systemImage: "film.stack",
@@ -139,6 +149,7 @@ struct SidebarView: View {
             .buttonStyle(.plain)
             .frame(width: 24, height: 40, alignment: .center)
             .disabled(file.isFailed)
+            .disabled(file.isFailed || viewModel.isBetaExpired)
             .accessibilityLabel(viewModel.selectedFilePathKeys.contains(file.pathKey) ? "Deselect \(file.fileName)" : "Select \(file.fileName)")
 
             Group {
@@ -205,6 +216,7 @@ struct SidebarView: View {
             Button(contextActionTitle(single: "Re-Analyze", plural: "Re-Analyze Selected", count: targetPathKeys.count)) {
                 reanalyzeFiles(pathKeys: targetPathKeys)
             }
+            .disabled(viewModel.isBetaExpired)
             Divider()
             Button(contextActionTitle(single: "Remove", plural: "Remove Selected", count: targetPathKeys.count), role: .destructive) {
                 removeFiles(pathKeys: targetPathKeys)

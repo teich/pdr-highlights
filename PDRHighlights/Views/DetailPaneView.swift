@@ -19,6 +19,9 @@ struct DetailPaneView: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
+            if viewModel.isBetaExpired {
+                betaExpirationBanner
+            }
             modeSection
             previewSection
             if viewModel.selectedMode == .highlights {
@@ -44,6 +47,7 @@ struct DetailPaneView: View {
             .pickerStyle(.segmented)
             .labelsHidden()
             .frame(maxWidth: 340, alignment: .leading)
+            .disabled(viewModel.isBetaExpired)
 
             Text(viewModel.selectedMode.detail)
                 .font(.callout)
@@ -171,6 +175,7 @@ struct DetailPaneView: View {
                         .pickerStyle(.menu)
                         .labelsHidden()
                         .frame(width: 220, alignment: .leading)
+                        .disabled(viewModel.isBetaExpired)
                     }
                     .transition(.move(edge: .top).combined(with: .opacity))
                 }
@@ -186,11 +191,27 @@ struct DetailPaneView: View {
                 .frame(minWidth: 148, minHeight: 50)
                 .padding(.vertical, 6)
                 .keyboardShortcut(.defaultAction)
-                .disabled(viewModel.selectedFileCount == 0 || viewModel.isProcessing)
+                .disabled(viewModel.selectedFileCount == 0 || viewModel.isProcessing || viewModel.isBetaExpired)
                 .accessibilityHint("Export selected files with the chosen mode")
             }
             .padding(.vertical, 2)
         }
+    }
+
+    private var betaExpirationBanner: some View {
+        HStack(alignment: .center, spacing: 10) {
+            Image(systemName: "exclamationmark.triangle.fill")
+                .foregroundStyle(.yellow)
+            Text(viewModel.betaExpirationMessage)
+                .font(.callout.weight(.semibold))
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 10)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(
+            RoundedRectangle(cornerRadius: 10)
+                .fill(Color.orange.opacity(0.16))
+        )
     }
 
     private var selectedModeBinding: Binding<ProcessingMode> {

@@ -9,7 +9,9 @@ import SwiftUI
 
 @main
 struct PDRHighlightsApp: App {
-    @State private var viewModel = AppViewModel()
+    @State private var viewModel = AppViewModel(
+        betaExpirationStatus: BetaExpirationPolicy.fromBundle(.main)
+    )
 
     var body: some Scene {
         WindowGroup {
@@ -21,6 +23,7 @@ struct PDRHighlightsApp: App {
                     viewModel.chooseAndAddFiles()
                 }
                 .keyboardShortcut("o")
+                .disabled(viewModel.isBetaExpired)
             }
 
             CommandGroup(after: .pasteboard) {
@@ -30,13 +33,13 @@ struct PDRHighlightsApp: App {
                     viewModel.selectAll()
                 }
                 .keyboardShortcut("a")
-                .disabled(viewModel.droppedFiles.isEmpty)
+                .disabled(viewModel.droppedFiles.isEmpty || viewModel.isBetaExpired)
 
                 Button("Deselect All Files") {
                     viewModel.deselectAll()
                 }
                 .keyboardShortcut("a", modifiers: [.command, .shift])
-                .disabled(viewModel.selectedFilePathKeys.isEmpty)
+                .disabled(viewModel.selectedFilePathKeys.isEmpty || viewModel.isBetaExpired)
 
                 Divider()
 
@@ -44,7 +47,7 @@ struct PDRHighlightsApp: App {
                     viewModel.removeSelectedFiles()
                 }
                 .keyboardShortcut(.delete)
-                .disabled(viewModel.selectedFilePathKeys.isEmpty || viewModel.isProcessing)
+                .disabled(viewModel.selectedFilePathKeys.isEmpty || viewModel.isProcessing || viewModel.isBetaExpired)
             }
         }
 
