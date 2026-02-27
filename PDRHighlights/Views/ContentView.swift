@@ -7,6 +7,11 @@ struct ContentView: View {
     @State private var previewPlayer: AVPlayer?
     @State private var previewPathKey: String?
     @State private var previewClipStopObserver: Any?
+    @State private var previewProgressObserver: Any?
+    @State private var previewProgressObserverPlayer: AVPlayer?
+    @State private var previewTimeControlObservation: NSKeyValueObservation?
+    @State private var previewCurrentSecond: Double?
+    @State private var isPreviewPlaying = false
     @State private var selectedHighlightSegmentIndex: Int?
     @State private var isExportModalPresented = false
     @State private var hoveredPathKey: String?
@@ -24,6 +29,9 @@ struct ContentView: View {
                 primarySelectedFile: primarySelectedFile,
                 previewPlayer: previewPlayer,
                 timelineBars: timelineBars,
+                timelineDurationSeconds: timelineDurationSeconds,
+                previewCurrentSecond: previewCurrentSecond,
+                isPreviewPlaying: isPreviewPlaying,
                 isHighlightAnalysisInProgress: isHighlightAnalysisInProgress,
                 selectedHighlightSegmentIndex: $selectedHighlightSegmentIndex,
                 onPlayPreviewSegment: { playPreview(segment: $0) },
@@ -77,6 +85,7 @@ struct ContentView: View {
         }
         .onDisappear {
             clearPreviewClipStopObserver()
+            clearPreviewPlaybackObservers()
             previewPlayer?.pause()
         }
         .sheet(isPresented: $isExportModalPresented) {
@@ -112,9 +121,7 @@ struct ContentView: View {
         let segments = viewModel.highlightPreviewSegmentsByPath[file.pathKey] ?? []
         guard !segments.isEmpty else { return [] }
 
-        let durationFromStats = file.quickStats?.durationSeconds ?? 0
-        let maxSegmentEnd = Double(max(segments.map(\.endSecond).max() ?? 1, 1))
-        let timelineDuration = max(durationFromStats, maxSegmentEnd, 1)
+        let timelineDuration = timelineDurationSeconds ?? 1
 
         return segments.map { seg in
             let startSeconds = Double(max(0, seg.startSecond))
@@ -135,6 +142,17 @@ struct ContentView: View {
         }
     }
 
+    private var timelineDurationSeconds: Double? {
+        guard let file = primarySelectedFile else { return nil }
+
+        let segments = viewModel.highlightPreviewSegmentsByPath[file.pathKey] ?? []
+        guard !segments.isEmpty else { return nil }
+
+        let durationFromStats = file.quickStats?.durationSeconds ?? 0
+        let maxSegmentEnd = Double(max(segments.map(\.endSecond).max() ?? 1, 1))
+        return max(durationFromStats, maxSegmentEnd, 1)
+    }
+
     private var isHighlightAnalysisInProgress: Bool {
         guard let file = primarySelectedFile else { return false }
         if case .pending = file.quickScanStatus { return true }
@@ -150,18 +168,26 @@ struct ContentView: View {
     private func refreshPreviewPlayerIfNeeded() {
         guard let file = primarySelectedFile else {
             clearPreviewClipStopObserver()
+            clearPreviewPlaybackObservers()
             previewPathKey = nil
             previewPlayer?.pause()
             previewPlayer = nil
             return
         }
 
-        if previewPathKey == file.pathKey { return }
+        if previewPathKey == file.pathKey {
+            if previewProgressObserver == nil {
+                installPreviewPlaybackObservers()
+            }
+            return
+        }
 
         previewPathKey = file.pathKey
         clearPreviewClipStopObserver()
+        clearPreviewPlaybackObservers()
         previewPlayer?.pause()
         previewPlayer = AVPlayer(url: file.url)
+        installPreviewPlaybackObservers()
     }
 
     private func refreshSelectedContextIfNeeded() {
@@ -184,6 +210,7 @@ struct ContentView: View {
         let clipEnd = max(clipStart, Double(max(segment.endSecond, segment.startSecond)) + 1)
         let startTime = CMTime(seconds: clipStart, preferredTimescale: 600)
         let endTime = CMTime(seconds: clipEnd, preferredTimescale: 600)
+        previewCurrentSecond = clipStart
 
         previewClipStopObserver = previewPlayer.addPeriodicTimeObserver(
             forInterval: CMTime(seconds: 0.05, preferredTimescale: 600),
@@ -199,6 +226,50 @@ struct ContentView: View {
             guard finished else { return }
             previewPlayer.play()
         }
+    }
+
+    private func installPreviewPlaybackObservers() {
+        guard let previewPlayer else { return }
+        clearPreviewPlaybackObservers()
+
+        previewProgressObserverPlayer = previewPlayer
+        previewCurrentSecond = currentSecond(for: previewPlayer)
+        isPreviewPlaying = previewPlayer.timeControlStatus != .paused
+
+        previewProgressObserver = previewPlayer.addPeriodicTimeObserver(
+            forInterval: CMTime(seconds: 0.05, preferredTimescale: 600),
+            queue: .main
+        ) { [weak previewPlayer] time in
+            guard let previewPlayer else { return }
+            if time.seconds.isFinite {
+                previewCurrentSecond = max(0, time.seconds)
+            }
+            isPreviewPlaying = previewPlayer.timeControlStatus != .paused
+        }
+
+        previewTimeControlObservation = previewPlayer.observe(\.timeControlStatus, options: [.initial, .new]) { player, _ in
+            DispatchQueue.main.async {
+                isPreviewPlaying = player.timeControlStatus != .paused
+                previewCurrentSecond = currentSecond(for: player)
+            }
+        }
+    }
+
+    private func clearPreviewPlaybackObservers() {
+        if let previewProgressObserver, let observerPlayer = previewProgressObserverPlayer {
+            observerPlayer.removeTimeObserver(previewProgressObserver)
+        }
+        previewProgressObserver = nil
+        previewProgressObserverPlayer = nil
+        previewTimeControlObservation = nil
+        previewCurrentSecond = nil
+        isPreviewPlaying = false
+    }
+
+    private func currentSecond(for player: AVPlayer) -> Double? {
+        let second = player.currentTime().seconds
+        guard second.isFinite else { return nil }
+        return max(0, second)
     }
 
     private func clearPreviewClipStopObserver() {

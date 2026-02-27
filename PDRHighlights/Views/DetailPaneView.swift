@@ -9,6 +9,9 @@ struct DetailPaneView: View {
     var primarySelectedFile: DroppedFileItem?
     var previewPlayer: AVPlayer?
     var timelineBars: [TimelineBar]
+    var timelineDurationSeconds: Double?
+    var previewCurrentSecond: Double?
+    var isPreviewPlaying: Bool
     var isHighlightAnalysisInProgress: Bool
     @Binding var selectedHighlightSegmentIndex: Int?
     var onPlayPreviewSegment: (PlannedSegment) -> Void
@@ -128,6 +131,10 @@ struct DetailPaneView: View {
                         .accessibilityLabel("Highlight \(index + 1), starts at \(bar.segment.startSecond) seconds")
                         .accessibilityValue(bar.isIncludedInExport ? "Included in export" : "Excluded from export")
                     }
+
+                    if let playheadX = playheadXPosition(totalWidth: proxy.size.width) {
+                        playheadIndicator(x: playheadX)
+                    }
                 }
             }
             .frame(height: timelineBarHeight)
@@ -202,6 +209,35 @@ struct DetailPaneView: View {
 
     private var highlightStripTitle: String {
         isHighlightAnalysisInProgress ? "Analyzing Video" : "Detected Interesting Parts"
+    }
+
+    private func playheadXPosition(totalWidth: CGFloat) -> CGFloat? {
+        guard isPreviewPlaying,
+            let previewCurrentSecond,
+            let timelineDurationSeconds,
+            timelineDurationSeconds > 0 else {
+            return nil
+        }
+
+        let ratio = min(max(previewCurrentSecond / timelineDurationSeconds, 0), 1)
+        return CGFloat(ratio) * max(0, totalWidth)
+    }
+
+    @ViewBuilder
+    private func playheadIndicator(x: CGFloat) -> some View {
+        VStack(spacing: 2) {
+            Circle()
+                .fill(Color.white)
+                .frame(width: 6, height: 6)
+            Rectangle()
+                .fill(Color.white)
+                .frame(width: 2, height: timelineBarHeight + 6)
+        }
+        .shadow(color: Color.black.opacity(0.45), radius: 1.5, x: 0, y: 0)
+        .offset(x: x - 1, y: -6)
+        .allowsHitTesting(false)
+        .accessibilityHidden(true)
+        .zIndex(3)
     }
 }
 
