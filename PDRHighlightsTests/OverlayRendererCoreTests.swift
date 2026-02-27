@@ -1,0 +1,79 @@
+import Foundation
+import Testing
+@testable import PDRHighlights
+
+@Suite("Overlay Renderer Core")
+struct OverlayRendererCoreTests {
+    @Test("Output timeline seconds map to source timeline segments")
+    func mapSourceSeconds() {
+        let segments = [
+            HighlightTimelineSegment(
+                outputStartSeconds: 0,
+                outputEndSeconds: 5,
+                sourceStartSeconds: 10,
+                sampleSourceIndex: 0
+            ),
+            HighlightTimelineSegment(
+                outputStartSeconds: 5,
+                outputEndSeconds: 8,
+                sourceStartSeconds: 20,
+                sampleSourceIndex: 1
+            ),
+        ]
+
+        let first = OverlayRenderer.mapSourceSeconds(forOutputSeconds: 2, timelineSegments: segments)
+        let second = OverlayRenderer.mapSourceSeconds(forOutputSeconds: 6, timelineSegments: segments)
+        let outside = OverlayRenderer.mapSourceSeconds(forOutputSeconds: 8, timelineSegments: segments)
+
+        #expect(first?.sampleSourceIndex == 0)
+        #expect(first?.sourceSeconds == 12)
+        #expect(second?.sampleSourceIndex == 1)
+        #expect(second?.sourceSeconds == 21)
+        #expect(outside == nil)
+    }
+
+    @Test("Sample interpolation blends values and uses nearest-half gear")
+    func renderSampleInterpolation() throws {
+        let samples: [Int: OverlayTelemetrySample] = [
+            0: OverlayTelemetrySample(speedMps: 0, throttle: 0, brake: 0, rpm: 1000, gear: 2, latG: 0, lonG: 0, steeringDeg: 0),
+            1: OverlayTelemetrySample(speedMps: 10, throttle: 1, brake: 0.5, rpm: 2000, gear: 3, latG: 1, lonG: -1, steeringDeg: 20),
+        ]
+
+        let rendered = try #require(OverlayRenderer.renderSampleAtSourceSeconds(0.05, from: samples))
+        let telemetry = rendered.telemetry
+
+        #expect(abs(telemetry.speedMps - 5) < 0.000_001)
+        #expect(abs(telemetry.throttle - 0.5) < 0.000_001)
+        #expect(abs(telemetry.brake - 0.25) < 0.000_001)
+        #expect(abs(telemetry.rpm - 1500) < 0.000_001)
+        #expect(telemetry.gear == 3)
+        #expect(abs(telemetry.latG - 0.5) < 0.000_001)
+        #expect(abs(telemetry.lonG - (-0.5)) < 0.000_001)
+        #expect(abs(telemetry.steeringDeg - 10) < 0.000_001)
+        #expect(rendered.gHistory.count >= 2)
+    }
+
+    @Test("Sample rendering falls back to nearest tick when only one side exists")
+    func renderSampleNearestFallback() throws {
+        let lowerOnly: [Int: OverlayTelemetrySample] = [
+            0: OverlayTelemetrySample(speedMps: 7, throttle: 0, brake: 0, rpm: 0, gear: 4, latG: 0, lonG: 0, steeringDeg: 0),
+        ]
+        let upperOnly: [Int: OverlayTelemetrySample] = [
+            1: OverlayTelemetrySample(speedMps: 9, throttle: 0, brake: 0, rpm: 0, gear: 5, latG: 0, lonG: 0, steeringDeg: 0),
+        ]
+
+        let lower = try #require(OverlayRenderer.renderSampleAtSourceSeconds(0.00, from: lowerOnly))
+        let upper = try #require(OverlayRenderer.renderSampleAtSourceSeconds(0.00, from: upperOnly))
+
+        #expect(lower.telemetry.speedMps == 7)
+        #expect(lower.telemetry.gear == 4)
+        #expect(upper.telemetry.speedMps == 9)
+        #expect(upper.telemetry.gear == 5)
+    }
+
+    @Test("Sample rendering returns nil when no nearby samples exist")
+    func renderSampleReturnsNilWithoutAnySamples() {
+        let rendered = OverlayRenderer.renderSampleAtSourceSeconds(1.0, from: [:])
+        #expect(rendered == nil)
+    }
+}
