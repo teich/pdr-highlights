@@ -5,6 +5,7 @@ This repository is a solo side project. Optimize for clarity, small safe changes
 ## Project Layout
 - `/Users/oren/src/PDRHighlights/PDRHighlights`: App code.
 - `/Users/oren/src/PDRHighlights/PDRHighlights.xcodeproj`: Xcode project.
+- `/Users/oren/src/PDRHighlights/PDRHighlightsTests`: Swift Testing test suites.
 
 ## Architecture Map
 - `ContentView.swift`: SwiftUI shell and UI wiring.
@@ -27,6 +28,8 @@ This repository is a solo side project. Optimize for clarity, small safe changes
 ## Canonical Commands
 - Build:
   - `xcodebuild -project /Users/oren/src/PDRHighlights/PDRHighlights.xcodeproj -scheme PDRHighlights -configuration Debug -sdk macosx build`
+- Test:
+  - `xcodebuild -project /Users/oren/src/PDRHighlights/PDRHighlights.xcodeproj -scheme PDRHighlights -configuration Debug -sdk macosx -destination 'platform=macOS' test`
 - Quick file listing:
   - `rg --files /Users/oren/src/PDRHighlights/PDRHighlights`
 - Search code:
@@ -40,6 +43,13 @@ This repository is a solo side project. Optimize for clarity, small safe changes
 - Keep async tasks cancellation-safe and main-thread UI updates in `MainActor`.
 - Keep include/exclude selection behavior consistent across sidebar controls and menu commands.
 - Keep overlay timing adjustment behavior/settings labels aligned with actual export behavior.
+- In `maybeInteresting` mode, merged segment lists should be non-overlapping to avoid repeated clips in exports.
+- In `.full` mode, export path should apply telemetry overlay rendering (not plain passthrough copy).
+
+## Testing Conventions
+- Prefer Swift Testing (`import Testing`) for new tests.
+- For bug reports, add a failing regression test first when feasible, then implement the fix.
+- Favor deterministic unit tests around pure merge/planning/export-selection logic over large media fixtures.
 
 ## Output/File Safety Rules
 - When exporting batches to a folder, output names must be unique within the run.

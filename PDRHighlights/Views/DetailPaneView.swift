@@ -52,45 +52,54 @@ struct DetailPaneView: View {
         GroupBox(highlightStripTitle) {
             VStack(alignment: .leading, spacing: 8) {
                 GeometryReader { proxy in
+                    let layouts = TimelineBarLayoutCalculator.makeLayouts(
+                        for: timelineBars,
+                        totalWidth: proxy.size.width,
+                        minimumHitWidth: minimumTimelineHitWidth
+                    )
+
                     ZStack(alignment: .leading) {
                         RoundedRectangle(cornerRadius: 4)
                             .fill(Color.secondary.opacity(0.18))
                             .frame(height: timelineBarHeight)
 
-                        ForEach(Array(timelineBars.enumerated()), id: \.offset) { index, bar in
-                            let visualWidth = max(proxy.size.width * bar.widthRatio, 1)
-                            let hitWidth = min(proxy.size.width, max(visualWidth, minimumTimelineHitWidth))
-                            let visualStart = proxy.size.width * bar.startRatio
-                            let centeredHitStart = visualStart - ((hitWidth - visualWidth) / 2)
-                            let clampedHitStart = min(max(0, centeredHitStart), max(0, proxy.size.width - hitWidth))
+                        ForEach(timelineBars.indices, id: \.self) { index in
+                            let bar = timelineBars[index]
+                            let layout = layouts[index]
+
+                            RoundedRectangle(cornerRadius: 2)
+                                .fill(segmentFillColor(for: bar, isSelected: selectedHighlightSegmentIndex == index))
+                                .overlay {
+                                    if selectedHighlightSegmentIndex == index {
+                                        RoundedRectangle(cornerRadius: 2)
+                                            .stroke(Color.white.opacity(0.8), lineWidth: 1)
+                                    }
+                                }
+                                .frame(width: layout.visualWidth, height: timelineBarHeight)
+                                .offset(x: layout.visualStart, y: 0)
+                        }
+
+                        ForEach(timelineBars.indices, id: \.self) { index in
+                            let bar = timelineBars[index]
+                            let layout = layouts[index]
+                            let hitWidth = max(layout.hitWidth, 1)
 
                             Button {
                                 selectedHighlightSegmentIndex = index
                                 onSeekPreview(bar.segment.startSecond)
                             } label: {
-                                ZStack {
-                                    Color.clear
-                                        .frame(width: hitWidth, height: timelineBarHeight)
-
-                                    RoundedRectangle(cornerRadius: 2)
-                                        .fill(segmentFillColor(for: bar, isSelected: selectedHighlightSegmentIndex == index))
-                                        .overlay {
-                                            if selectedHighlightSegmentIndex == index {
-                                                RoundedRectangle(cornerRadius: 2)
-                                                    .stroke(Color.white.opacity(0.8), lineWidth: 1)
-                                            }
-                                        }
-                                        .frame(width: visualWidth, height: timelineBarHeight)
-                                }
+                                Color.clear
+                                    .frame(width: hitWidth, height: timelineBarHeight)
                                 .contentShape(Rectangle())
                             }
                             .buttonStyle(.plain)
+                            .allowsHitTesting(layout.hitWidth > 0)
                             .contextMenu {
                                 Button(bar.isIncludedInExport ? "Exclude from Export" : "Include in Export") {
                                     onToggleHighlightSegmentInclusion(bar.segment)
                                 }
                             }
-                            .offset(x: clampedHitStart, y: 0)
+                            .offset(x: layout.hitStart, y: 0)
                             .accessibilityLabel("Highlight \(index + 1), starts at \(bar.segment.startSecond) seconds")
                             .accessibilityValue(bar.isIncludedInExport ? "Included in export" : "Excluded from export")
                         }
@@ -181,6 +190,70 @@ struct TimelineBar {
     let widthRatio: CGFloat
     let tier: HighlightTier
     let isIncludedInExport: Bool
+}
+
+struct TimelineBarLayout {
+    let visualStart: CGFloat
+    let visualWidth: CGFloat
+    let hitStart: CGFloat
+    let hitWidth: CGFloat
+}
+
+enum TimelineBarLayoutCalculator {
+    static func makeLayouts(
+        for bars: [TimelineBar],
+        totalWidth: CGFloat,
+        minimumHitWidth: CGFloat
+    ) -> [TimelineBarLayout] {
+        guard !bars.isEmpty else { return [] }
+
+        let safeTotalWidth = max(totalWidth, 0)
+        guard safeTotalWidth > 0 else {
+            return bars.map { _ in
+                TimelineBarLayout(visualStart: 0, visualWidth: 0, hitStart: 0, hitWidth: 0)
+            }
+        }
+
+        var visualStarts = [CGFloat](repeating: 0, count: bars.count)
+        var visualWidths = [CGFloat](repeating: 0, count: bars.count)
+        var hitStarts = [CGFloat](repeating: 0, count: bars.count)
+        var hitEnds = [CGFloat](repeating: 0, count: bars.count)
+
+        for (index, bar) in bars.enumerated() {
+            let visualWidth = max(safeTotalWidth * bar.widthRatio, 1)
+            let desiredHitWidth = min(safeTotalWidth, max(visualWidth, minimumHitWidth))
+            let desiredVisualStart = safeTotalWidth * bar.startRatio
+            let centeredHitStart = desiredVisualStart - ((desiredHitWidth - visualWidth) / 2)
+            let clampedHitStart = min(max(0, centeredHitStart), max(0, safeTotalWidth - desiredHitWidth))
+            let renderedVisualStart = clampedHitStart + ((desiredHitWidth - visualWidth) / 2)
+
+            visualStarts[index] = renderedVisualStart
+            visualWidths[index] = visualWidth
+            hitStarts[index] = clampedHitStart
+            hitEnds[index] = clampedHitStart + desiredHitWidth
+        }
+
+        if bars.count > 1 {
+            for index in 0..<(bars.count - 1) {
+                if hitEnds[index] > hitStarts[index + 1] {
+                    let split = (hitEnds[index] + hitStarts[index + 1]) / 2
+                    hitEnds[index] = split
+                    hitStarts[index + 1] = split
+                }
+            }
+        }
+
+        return bars.indices.map { index in
+            let clampedHitStart = min(max(0, hitStarts[index]), safeTotalWidth)
+            let clampedHitEnd = min(max(clampedHitStart, hitEnds[index]), safeTotalWidth)
+            return TimelineBarLayout(
+                visualStart: visualStarts[index],
+                visualWidth: visualWidths[index],
+                hitStart: clampedHitStart,
+                hitWidth: max(0, clampedHitEnd - clampedHitStart)
+            )
+        }
+    }
 }
 
 private struct PreviewPlayerView: NSViewRepresentable {
