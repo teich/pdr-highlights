@@ -16,12 +16,36 @@ struct DetailPaneView: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
+            modeSection
             previewSection
-            highlightsStripSection
+            if viewModel.selectedMode == .highlights {
+                highlightsStripSection
+                    .transition(.move(edge: .top).combined(with: .opacity))
+            }
             controlBar
         }
         .padding(16)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+        .animation(.easeInOut, value: viewModel.selectedMode)
+    }
+
+    private var modeSection: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text("Processing Mode")
+                .font(.headline)
+            Picker("Processing Mode", selection: selectedModeBinding) {
+                ForEach(ProcessingMode.allCases) { mode in
+                    Text(mode.segmentedTitle).tag(mode)
+                }
+            }
+            .pickerStyle(.segmented)
+            .labelsHidden()
+            .frame(maxWidth: 340, alignment: .leading)
+
+            Text(viewModel.selectedMode.detail)
+                .font(.callout)
+                .foregroundStyle(.secondary)
+        }
     }
 
     private var previewSection: some View {
@@ -49,64 +73,64 @@ struct DetailPaneView: View {
     }
 
     private var highlightsStripSection: some View {
-        GroupBox(highlightStripTitle) {
-            VStack(alignment: .leading, spacing: 8) {
-                GeometryReader { proxy in
-                    let layouts = TimelineBarLayoutCalculator.makeLayouts(
-                        for: timelineBars,
-                        totalWidth: proxy.size.width,
-                        minimumHitWidth: minimumTimelineHitWidth
-                    )
+        VStack(alignment: .leading, spacing: 8) {
+            Text(highlightStripTitle)
+                .font(.headline)
+            GeometryReader { proxy in
+                let layouts = TimelineBarLayoutCalculator.makeLayouts(
+                    for: timelineBars,
+                    totalWidth: proxy.size.width,
+                    minimumHitWidth: minimumTimelineHitWidth
+                )
 
-                    ZStack(alignment: .leading) {
-                        RoundedRectangle(cornerRadius: 4)
-                            .fill(Color.secondary.opacity(0.18))
-                            .frame(height: timelineBarHeight)
+                ZStack(alignment: .leading) {
+                    RoundedRectangle(cornerRadius: 4)
+                        .fill(Color.secondary.opacity(0.18))
+                        .frame(height: timelineBarHeight)
 
-                        ForEach(timelineBars.indices, id: \.self) { index in
-                            let bar = timelineBars[index]
-                            let layout = layouts[index]
+                    ForEach(timelineBars.indices, id: \.self) { index in
+                        let bar = timelineBars[index]
+                        let layout = layouts[index]
 
-                            RoundedRectangle(cornerRadius: 2)
-                                .fill(segmentFillColor(for: bar, isSelected: selectedHighlightSegmentIndex == index))
-                                .overlay {
-                                    if selectedHighlightSegmentIndex == index {
-                                        RoundedRectangle(cornerRadius: 2)
-                                            .stroke(Color.white.opacity(0.8), lineWidth: 1)
-                                    }
-                                }
-                                .frame(width: layout.visualWidth, height: timelineBarHeight)
-                                .offset(x: layout.visualStart, y: 0)
-                        }
-
-                        ForEach(timelineBars.indices, id: \.self) { index in
-                            let bar = timelineBars[index]
-                            let layout = layouts[index]
-                            let hitWidth = max(layout.hitWidth, 1)
-
-                            Button {
-                                selectedHighlightSegmentIndex = index
-                                onPlayPreviewSegment(bar.segment)
-                            } label: {
-                                Color.clear
-                                    .frame(width: hitWidth, height: timelineBarHeight)
-                                .contentShape(Rectangle())
-                            }
-                            .buttonStyle(.plain)
-                            .allowsHitTesting(layout.hitWidth > 0)
-                            .contextMenu {
-                                Button(bar.isIncludedInExport ? "Exclude from Export" : "Include in Export") {
-                                    onToggleHighlightSegmentInclusion(bar.segment)
+                        RoundedRectangle(cornerRadius: 2)
+                            .fill(segmentFillColor(for: bar, isSelected: selectedHighlightSegmentIndex == index))
+                            .overlay {
+                                if selectedHighlightSegmentIndex == index {
+                                    RoundedRectangle(cornerRadius: 2)
+                                        .stroke(Color.white.opacity(0.8), lineWidth: 1)
                                 }
                             }
-                            .offset(x: layout.hitStart, y: 0)
-                            .accessibilityLabel("Highlight \(index + 1), starts at \(bar.segment.startSecond) seconds")
-                            .accessibilityValue(bar.isIncludedInExport ? "Included in export" : "Excluded from export")
+                            .frame(width: layout.visualWidth, height: timelineBarHeight)
+                            .offset(x: layout.visualStart, y: 0)
+                    }
+
+                    ForEach(timelineBars.indices, id: \.self) { index in
+                        let bar = timelineBars[index]
+                        let layout = layouts[index]
+                        let hitWidth = max(layout.hitWidth, 1)
+
+                        Button {
+                            selectedHighlightSegmentIndex = index
+                            onPlayPreviewSegment(bar.segment)
+                        } label: {
+                            Color.clear
+                                .frame(width: hitWidth, height: timelineBarHeight)
+                            .contentShape(Rectangle())
                         }
+                        .buttonStyle(.plain)
+                        .allowsHitTesting(layout.hitWidth > 0)
+                        .contextMenu {
+                            Button(bar.isIncludedInExport ? "Exclude from Export" : "Include in Export") {
+                                onToggleHighlightSegmentInclusion(bar.segment)
+                            }
+                        }
+                        .offset(x: layout.hitStart, y: 0)
+                        .accessibilityLabel("Highlight \(index + 1), starts at \(bar.segment.startSecond) seconds")
+                        .accessibilityValue(bar.isIncludedInExport ? "Included in export" : "Excluded from export")
                     }
                 }
-                .frame(height: timelineBarHeight)
             }
+            .frame(height: timelineBarHeight)
         }
     }
 
@@ -124,16 +148,16 @@ struct DetailPaneView: View {
     }
 
     private var controlBar: some View {
-        GroupBox {
-            @Bindable var vm = viewModel
+        VStack(spacing: 10) {
+            Divider()
             HStack(alignment: .center, spacing: 16) {
-                VStack(alignment: .leading, spacing: 10) {
+                if viewModel.selectedMode == .highlights {
                     HStack(spacing: 10) {
-                        Text("Mode")
+                        Text("Highlight Filter")
                             .foregroundStyle(.secondary)
-                            .frame(width: 84, alignment: .leading)
-                        Picker("Mode", selection: $vm.selectedMode) {
-                            ForEach(ProcessingMode.allCases) { mode in
+                            .frame(width: 110, alignment: .leading)
+                        Picker("Highlight Filter", selection: selectedHighlightFilterBinding) {
+                            ForEach(HighlightFilterMode.allCases) { mode in
                                 Text(mode.title).tag(mode)
                             }
                         }
@@ -141,25 +165,8 @@ struct DetailPaneView: View {
                         .labelsHidden()
                         .frame(width: 220, alignment: .leading)
                     }
-
-                    if viewModel.selectedMode == .highlights {
-                        HStack(spacing: 10) {
-                            Text("Highlight Filter")
-                                .foregroundStyle(.secondary)
-                                .frame(width: 84, alignment: .leading)
-                            Picker("Highlight Filter", selection: $vm.selectedHighlightFilterMode) {
-                                ForEach(HighlightFilterMode.allCases) { mode in
-                                    Text(mode.title).tag(mode)
-                                }
-                            }
-                            .pickerStyle(.menu)
-                            .labelsHidden()
-                            .frame(width: 220, alignment: .leading)
-                        }
-                        .transition(.move(edge: .top).combined(with: .opacity))
-                    }
+                    .transition(.move(edge: .top).combined(with: .opacity))
                 }
-                .animation(.easeInOut, value: viewModel.selectedMode)
 
                 Spacer()
 
@@ -177,6 +184,20 @@ struct DetailPaneView: View {
             }
             .padding(.vertical, 2)
         }
+    }
+
+    private var selectedModeBinding: Binding<ProcessingMode> {
+        Binding(
+            get: { viewModel.selectedMode },
+            set: { viewModel.selectedMode = $0 }
+        )
+    }
+
+    private var selectedHighlightFilterBinding: Binding<HighlightFilterMode> {
+        Binding(
+            get: { viewModel.selectedHighlightFilterMode },
+            set: { viewModel.selectedHighlightFilterMode = $0 }
+        )
     }
 
     private var highlightStripTitle: String {

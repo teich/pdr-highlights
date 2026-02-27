@@ -15,6 +15,15 @@ enum ProcessingMode: String, CaseIterable, Identifiable, Codable {
         }
     }
 
+    var segmentedTitle: String {
+        switch self {
+        case .full:
+            return "Full"
+        case .highlights:
+            return "Highlights"
+        }
+    }
+
     var detail: String {
         switch self {
         case .full:
