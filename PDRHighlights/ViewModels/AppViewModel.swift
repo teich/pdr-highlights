@@ -872,6 +872,21 @@ final class AppViewModel {
         }
     }
 
+    private func extractMaybeAndBestOffMain(
+        from input: URL
+    ) async throws -> (maybe: TelemetrySession, best: TelemetrySession) {
+        let extractor = telemetryExtractor
+        let extractionTask = Task.detached(priority: .utility) {
+            try Task.checkCancellation()
+            return try await extractor.extractMaybeAndBest(from: input)
+        }
+        return try await withTaskCancellationHandler {
+            try await extractionTask.value
+        } onCancel: {
+            extractionTask.cancel()
+        }
+    }
+
     private func extractTelemetryForFilterWithTieringOffMain(
         from input: URL,
         filterMode: HighlightFilterMode
@@ -882,10 +897,9 @@ final class AppViewModel {
             let tiers = Dictionary(uniqueKeysWithValues: session.highlightSegments.map { ($0.key, HighlightTier.best) })
             return (session: session, tierBySegmentKey: tiers)
         case .maybeInteresting:
-            async let maybeSessionTask = extractTelemetryOffMain(from: input, filterMode: .maybeInteresting)
-            async let bestSessionTask = extractTelemetryOffMain(from: input, filterMode: .onlyBest)
-            let maybeSession = try await maybeSessionTask
-            let bestSession = try await bestSessionTask
+            let pair = try await extractMaybeAndBestOffMain(from: input)
+            let maybeSession = pair.maybe
+            let bestSession = pair.best
             return mergeMaybeInterestingSession(maybeSession: maybeSession, bestSession: bestSession)
         }
     }

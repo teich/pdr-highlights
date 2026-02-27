@@ -70,132 +70,59 @@ enum TelemetryExtractionError: LocalizedError, Sendable {
 protocol TelemetryExtractionService: Sendable {
     nonisolated func extract(from inputURL: URL, filterMode: HighlightFilterMode) async throws -> TelemetrySession
     nonisolated func quickScan(from inputURL: URL) async throws -> QuickTelemetryStats
+    nonisolated func extractMaybeAndBest(from inputURL: URL) async throws -> (maybe: TelemetrySession, best: TelemetrySession)
+}
+
+extension TelemetryExtractionService {
+    nonisolated func extractMaybeAndBest(from inputURL: URL) async throws -> (maybe: TelemetrySession, best: TelemetrySession) {
+        // Default fallback keeps compatibility for stubs and alternate extractors.
+        let maybe = try await extract(from: inputURL, filterMode: .maybeInteresting)
+        let best = try await extract(from: inputURL, filterMode: .onlyBest)
+        return (maybe: maybe, best: best)
+    }
+}
+
+private struct TelemetryDecodeLimits {
+    let maxSamples: Int
+    let maxPackets: Int
+    let includeHighlightPlanningInputs: Bool
+
+    nonisolated static let full = TelemetryDecodeLimits(
+        maxSamples: 2_000,
+        maxPackets: 2_500,
+        includeHighlightPlanningInputs: true
+    )
+
+    nonisolated static let quickScan = TelemetryDecodeLimits(
+        maxSamples: 700,
+        maxPackets: 2_000,
+        includeHighlightPlanningInputs: false
+    )
+}
+
+private struct ParsedTelemetryData {
+    let inputURL: URL
+    let fileSizeBytes: UInt64
+    let packetRecords: [PacketRecord]
+    let headerMinusPTSSeconds: Double?
+    let overlaySamplesByDecisecond: [Int: OverlayTelemetrySample]
+    let contiguousBuckets: [TimestampedFeatureBucket]
 }
 
 struct BasicTelemetryExtractionService: TelemetryExtractionService {
     nonisolated func extract(from inputURL: URL, filterMode: HighlightFilterMode) async throws -> TelemetrySession {
-        guard inputURL.pathExtension.caseInsensitiveCompare("mp4") == .orderedSame else {
-            throw TelemetryExtractionError.unsupportedInput("Only MP4 files are supported")
-        }
+        let parsed = try parseTelemetryData(from: inputURL, limits: .full)
+        return buildTelemetrySession(from: parsed, filterMode: filterMode)
+    }
 
-        let values = try inputURL.resourceValues(forKeys: [.isRegularFileKey, .fileSizeKey])
-        guard values.isRegularFile == true else {
-            throw TelemetryExtractionError.unsupportedInput("Input is not a regular file")
-        }
-
-        let fileSizeBytes = UInt64(values.fileSize ?? 0)
-        guard fileSizeBytes > 0 else {
-            throw TelemetryExtractionError.decodeFailed("Input file is empty")
-        }
-
-        return try autoreleasepool {
-            let data: Data
-            do {
-                data = try Data(contentsOf: inputURL, options: [.mappedIfSafe])
-            } catch {
-                throw TelemetryExtractionError.decodeFailed("Failed to read file: \(error.localizedDescription)")
-            }
-
-            let topLevel = try parseBoxes(in: data, range: 0..<data.count)
-            guard let moov = topLevel.first(where: { $0.type == "moov" }) else {
-                throw TelemetryExtractionError.decodeFailed("MP4 metadata box 'moov' not found")
-            }
-
-            let moovChildren = try parseBoxes(in: data, range: moov.payloadRange)
-            let tracks = moovChildren.filter { $0.type == "trak" }
-            if tracks.isEmpty {
-                throw TelemetryExtractionError.telemetryMissing("No track boxes found in moov")
-            }
-
-            var telemetryTrack: MP4BoxHeader?
-            for trak in tracks {
-                if let handlerType = try telemetryHandlerType(inTrak: trak, data: data), handlerType == "adrv" {
-                    telemetryTrack = trak
-                    break
-                }
-            }
-
-            guard let telemetryTrack else {
-                throw TelemetryExtractionError.telemetryMissing("No telemetry track with handler type 'adrv' found")
-            }
-
-            let stsdEntries = try stsdEntryBoxes(inTelemetryTrak: telemetryTrack, data: data)
-            guard let adcoEntry = stsdEntries.first(where: { $0.type == "adco" }) else {
-                let types = stsdEntries.map(\.type).joined(separator: ", ")
-                throw TelemetryExtractionError.telemetryMissing("Telemetry track present but 'adco' sample entry not found (stsd: \(types))")
-            }
-
-            let metadata = try parseAdcoMetadata(from: adcoEntry, data: data)
-            let preview = try extractPacketPreview(inTelemetryTrak: telemetryTrack, data: data)
-
-            let resolver = ChannelResolver(channelsByID: metadata.channelsByID)
-            let resolved = resolver.resolveRequiredChannels()
-
-            let observations = decodeObservations(
-                packetRecords: preview.packetRecords,
-                metadata: metadata,
-                resolved: resolved,
-                maxPackets: 2500
-            )
-            let headerMinusPTSSeconds = estimateHeaderMinusPTSSeconds(packetRecords: preview.packetRecords)
-
-            let buckets = buildFeatureBuckets(from: observations)
-            let contiguousBuckets = buildContiguousBuckets(buckets: buckets)
-            let scores = computeScores(
-                buckets: contiguousBuckets.map(\.bucket),
-                filterMode: filterMode
-            )
-            let highlightSegments = selectHighlightSegments(
-                buckets: contiguousBuckets,
-                scores: scores,
-                filterMode: filterMode
-            )
-            let highlightSegmentLines = renderHighlightSegmentPreview(segments: highlightSegments)
-            let overlaySamplesByDecisecond = buildOverlaySamplesByDecisecond(observations: observations)
-            let timingDebugLines = renderTimingDebugPreview(
-                packetRecords: preview.packetRecords,
-                overlaySamplesByDecisecond: overlaySamplesByDecisecond,
-                headerMinusPTSSeconds: headerMinusPTSSeconds
-            )
-            let outputLines = highlightSegmentLines
-                + [""]
-                + ["timing debug"]
-                + timingDebugLines
-
-            return TelemetrySession(
-                inputURL: inputURL,
-                fileSizeBytes: fileSizeBytes,
-                highlightSegmentLines: outputLines,
-                highlightSegments: highlightSegments.map {
-                    PlannedSegment(
-                        startSecond: $0.startSecond,
-                        endSecond: $0.endSecond,
-                        durationSeconds: $0.durationSeconds,
-                        totalScore: $0.totalScore,
-                        averageScore: $0.averageScore,
-                        peakScore: $0.peakScore
-                    )
-                },
-                overlaySamplesByDecisecond: overlaySamplesByDecisecond
-            )
-        }
+    nonisolated func extractMaybeAndBest(from inputURL: URL) async throws -> (maybe: TelemetrySession, best: TelemetrySession) {
+        let parsed = try parseTelemetryData(from: inputURL, limits: .full)
+        let maybe = buildTelemetrySession(from: parsed, filterMode: .maybeInteresting)
+        let best = buildTelemetrySession(from: parsed, filterMode: .onlyBest)
+        return (maybe: maybe, best: best)
     }
 
     nonisolated func quickScan(from inputURL: URL) async throws -> QuickTelemetryStats {
-        guard inputURL.pathExtension.caseInsensitiveCompare("mp4") == .orderedSame else {
-            throw TelemetryExtractionError.unsupportedInput("Only MP4 files are supported")
-        }
-
-        let values = try inputURL.resourceValues(forKeys: [.isRegularFileKey, .fileSizeKey])
-        guard values.isRegularFile == true else {
-            throw TelemetryExtractionError.unsupportedInput("Input is not a regular file")
-        }
-
-        let fileSizeBytes = UInt64(values.fileSize ?? 0)
-        guard fileSizeBytes > 0 else {
-            throw TelemetryExtractionError.decodeFailed("Input file is empty")
-        }
-
         let asset = AVURLAsset(url: inputURL)
         let durationSeconds: Double?
         do {
@@ -205,84 +132,183 @@ struct BasicTelemetryExtractionService: TelemetryExtractionService {
             durationSeconds = nil
         }
 
+        let parsed = try parseTelemetryData(from: inputURL, limits: .quickScan)
+        let overlaySamplesByDecisecond = parsed.overlaySamplesByDecisecond
+
+        let maxSpeedMps = overlaySamplesByDecisecond.values.map(\.speedMps).max() ?? 0
+        let maxRPM = overlaySamplesByDecisecond.values.map(\.rpm).max() ?? 0
+        var peakCombinedGTick: Int?
+        let maxCombinedG = overlaySamplesByDecisecond.reduce(into: 0.0) { acc, pair in
+            let tick = pair.key
+            let sample = pair.value
+            let g = hypot(sample.latG, sample.lonG)
+            if g > acc {
+                acc = g
+                peakCombinedGTick = tick
+            }
+        }
+        let wotTicks = overlaySamplesByDecisecond.values.reduce(into: 0) { acc, sample in
+            if sample.throttle >= 0.98, sample.brake <= 0.05 {
+                acc += 1
+            }
+        }
+
+        return QuickTelemetryStats(
+            maxSpeedMPH: max(0, maxSpeedMps * 2.2369362921),
+            maxRPM: max(0, maxRPM),
+            maxCombinedG: max(0, maxCombinedG),
+            peakCombinedGSecond: peakCombinedGTick.map { Double($0) / 10.0 },
+            wotSeconds: Double(wotTicks) / 10.0,
+            durationSeconds: durationSeconds,
+            fileSizeBytes: parsed.fileSizeBytes
+        )
+    }
+
+    nonisolated private func buildTelemetrySession(
+        from parsed: ParsedTelemetryData,
+        filterMode: HighlightFilterMode
+    ) -> TelemetrySession {
+        let scores = computeScores(
+            buckets: parsed.contiguousBuckets.map(\.bucket),
+            filterMode: filterMode
+        )
+        let highlightSegments = selectHighlightSegments(
+            buckets: parsed.contiguousBuckets,
+            scores: scores,
+            filterMode: filterMode
+        )
+        let highlightSegmentLines = renderHighlightSegmentPreview(segments: highlightSegments)
+        let timingDebugLines = renderTimingDebugPreview(
+            packetRecords: parsed.packetRecords,
+            overlaySamplesByDecisecond: parsed.overlaySamplesByDecisecond,
+            headerMinusPTSSeconds: parsed.headerMinusPTSSeconds
+        )
+        let outputLines = highlightSegmentLines
+            + [""]
+            + ["timing debug"]
+            + timingDebugLines
+
+        return TelemetrySession(
+            inputURL: parsed.inputURL,
+            fileSizeBytes: parsed.fileSizeBytes,
+            highlightSegmentLines: outputLines,
+            highlightSegments: highlightSegments.map {
+                PlannedSegment(
+                    startSecond: $0.startSecond,
+                    endSecond: $0.endSecond,
+                    durationSeconds: $0.durationSeconds,
+                    totalScore: $0.totalScore,
+                    averageScore: $0.averageScore,
+                    peakScore: $0.peakScore
+                )
+            },
+            overlaySamplesByDecisecond: parsed.overlaySamplesByDecisecond
+        )
+    }
+
+    nonisolated private func parseTelemetryData(
+        from inputURL: URL,
+        limits: TelemetryDecodeLimits
+    ) throws -> ParsedTelemetryData {
+        let fileSizeBytes = try validateAndReadFileSize(for: inputURL)
+
         return try autoreleasepool {
-            let data: Data
-            do {
-                data = try Data(contentsOf: inputURL, options: [.mappedIfSafe])
-            } catch {
-                throw TelemetryExtractionError.decodeFailed("Failed to read file: \(error.localizedDescription)")
-            }
-
-            let topLevel = try parseBoxes(in: data, range: 0..<data.count)
-            guard let moov = topLevel.first(where: { $0.type == "moov" }) else {
-                throw TelemetryExtractionError.decodeFailed("MP4 metadata box 'moov' not found")
-            }
-
-            let moovChildren = try parseBoxes(in: data, range: moov.payloadRange)
-            let tracks = moovChildren.filter { $0.type == "trak" }
-            if tracks.isEmpty {
-                throw TelemetryExtractionError.telemetryMissing("No track boxes found in moov")
-            }
-
-            var telemetryTrack: MP4BoxHeader?
-            for trak in tracks {
-                if let handlerType = try telemetryHandlerType(inTrak: trak, data: data), handlerType == "adrv" {
-                    telemetryTrack = trak
-                    break
-                }
-            }
-
-            guard let telemetryTrack else {
-                throw TelemetryExtractionError.telemetryMissing("No telemetry track with handler type 'adrv' found")
-            }
-
-            let stsdEntries = try stsdEntryBoxes(inTelemetryTrak: telemetryTrack, data: data)
-            guard let adcoEntry = stsdEntries.first(where: { $0.type == "adco" }) else {
-                let types = stsdEntries.map(\.type).joined(separator: ", ")
-                throw TelemetryExtractionError.telemetryMissing("Telemetry track present but 'adco' sample entry not found (stsd: \(types))")
-            }
-
-            let metadata = try parseAdcoMetadata(from: adcoEntry, data: data)
-            let preview = try extractPacketPreview(inTelemetryTrak: telemetryTrack, data: data, maxSamples: 700)
-
+            let data = try readMappedData(from: inputURL)
+            let (telemetryTrack, metadata) = try parseTelemetryTrackAndMetadata(from: data)
+            let preview = try extractPacketPreview(
+                inTelemetryTrak: telemetryTrack,
+                data: data,
+                maxSamples: limits.maxSamples
+            )
             let resolver = ChannelResolver(channelsByID: metadata.channelsByID)
             let resolved = resolver.resolveRequiredChannels()
             let observations = decodeObservations(
                 packetRecords: preview.packetRecords,
                 metadata: metadata,
                 resolved: resolved,
-                maxPackets: 2_000
+                maxPackets: limits.maxPackets
             )
             let overlaySamplesByDecisecond = buildOverlaySamplesByDecisecond(observations: observations)
+            let headerMinusPTSSeconds = estimateHeaderMinusPTSSeconds(packetRecords: preview.packetRecords)
 
-            let maxSpeedMps = overlaySamplesByDecisecond.values.map(\.speedMps).max() ?? 0
-            let maxRPM = overlaySamplesByDecisecond.values.map(\.rpm).max() ?? 0
-            var peakCombinedGTick: Int?
-            let maxCombinedG = overlaySamplesByDecisecond.reduce(into: 0.0) { acc, pair in
-                let tick = pair.key
-                let sample = pair.value
-                let g = hypot(sample.latG, sample.lonG)
-                if g > acc {
-                    acc = g
-                    peakCombinedGTick = tick
-                }
-            }
-            let wotTicks = overlaySamplesByDecisecond.values.reduce(into: 0) { acc, sample in
-                if sample.throttle >= 0.98, sample.brake <= 0.05 {
-                    acc += 1
-                }
+            let contiguousBuckets: [TimestampedFeatureBucket]
+            if limits.includeHighlightPlanningInputs {
+                let buckets = buildFeatureBuckets(from: observations)
+                contiguousBuckets = buildContiguousBuckets(buckets: buckets)
+            } else {
+                contiguousBuckets = []
             }
 
-            return QuickTelemetryStats(
-                maxSpeedMPH: max(0, maxSpeedMps * 2.2369362921),
-                maxRPM: max(0, maxRPM),
-                maxCombinedG: max(0, maxCombinedG),
-                peakCombinedGSecond: peakCombinedGTick.map { Double($0) / 10.0 },
-                wotSeconds: Double(wotTicks) / 10.0,
-                durationSeconds: durationSeconds,
-                fileSizeBytes: fileSizeBytes
+            return ParsedTelemetryData(
+                inputURL: inputURL,
+                fileSizeBytes: fileSizeBytes,
+                packetRecords: preview.packetRecords,
+                headerMinusPTSSeconds: headerMinusPTSSeconds,
+                overlaySamplesByDecisecond: overlaySamplesByDecisecond,
+                contiguousBuckets: contiguousBuckets
             )
         }
+    }
+
+    nonisolated private func validateAndReadFileSize(for inputURL: URL) throws -> UInt64 {
+        guard inputURL.pathExtension.caseInsensitiveCompare("mp4") == .orderedSame else {
+            throw TelemetryExtractionError.unsupportedInput("Only MP4 files are supported")
+        }
+
+        let values = try inputURL.resourceValues(forKeys: [.isRegularFileKey, .fileSizeKey])
+        guard values.isRegularFile == true else {
+            throw TelemetryExtractionError.unsupportedInput("Input is not a regular file")
+        }
+
+        let fileSizeBytes = UInt64(values.fileSize ?? 0)
+        guard fileSizeBytes > 0 else {
+            throw TelemetryExtractionError.decodeFailed("Input file is empty")
+        }
+        return fileSizeBytes
+    }
+
+    nonisolated private func readMappedData(from inputURL: URL) throws -> Data {
+        do {
+            return try Data(contentsOf: inputURL, options: [.mappedIfSafe])
+        } catch {
+            throw TelemetryExtractionError.decodeFailed("Failed to read file: \(error.localizedDescription)")
+        }
+    }
+
+    nonisolated private func parseTelemetryTrackAndMetadata(
+        from data: Data
+    ) throws -> (telemetryTrack: MP4BoxHeader, metadata: MetadataSummary) {
+        let topLevel = try parseBoxes(in: data, range: 0..<data.count)
+        guard let moov = topLevel.first(where: { $0.type == "moov" }) else {
+            throw TelemetryExtractionError.decodeFailed("MP4 metadata box 'moov' not found")
+        }
+
+        let moovChildren = try parseBoxes(in: data, range: moov.payloadRange)
+        let tracks = moovChildren.filter { $0.type == "trak" }
+        if tracks.isEmpty {
+            throw TelemetryExtractionError.telemetryMissing("No track boxes found in moov")
+        }
+
+        var telemetryTrack: MP4BoxHeader?
+        for trak in tracks {
+            if let handlerType = try telemetryHandlerType(inTrak: trak, data: data), handlerType == "adrv" {
+                telemetryTrack = trak
+                break
+            }
+        }
+
+        guard let telemetryTrack else {
+            throw TelemetryExtractionError.telemetryMissing("No telemetry track with handler type 'adrv' found")
+        }
+
+        let stsdEntries = try stsdEntryBoxes(inTelemetryTrak: telemetryTrack, data: data)
+        guard let adcoEntry = stsdEntries.first(where: { $0.type == "adco" }) else {
+            let types = stsdEntries.map(\.type).joined(separator: ", ")
+            throw TelemetryExtractionError.telemetryMissing("Telemetry track present but 'adco' sample entry not found (stsd: \(types))")
+        }
+
+        let metadata = try parseAdcoMetadata(from: adcoEntry, data: data)
+        return (telemetryTrack: telemetryTrack, metadata: metadata)
     }
 
     nonisolated func renderTimingDebugPreview(

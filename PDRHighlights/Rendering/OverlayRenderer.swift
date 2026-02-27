@@ -1,5 +1,6 @@
 import AppKit
 import CoreImage
+import CoreText
 import Foundation
 
 struct GForcePoint {
@@ -36,6 +37,45 @@ struct HighlightTimelineSegment {
 }
 
 enum OverlayRenderer {
+    private enum OverlayFontFallback {
+        case monospacedDigits
+        case monospacedText
+    }
+
+    private static let orbitronResourceName = "Orbitron-VariableFont_wght"
+
+    private static let orbitronFontMetadata: (postScriptName: String, weightAxisID: Int?)? = {
+        guard let fontURL = Bundle.main.url(
+            forResource: orbitronResourceName,
+            withExtension: "ttf",
+            subdirectory: "Fonts"
+        ) ?? Bundle.main.url(forResource: orbitronResourceName, withExtension: "ttf") else {
+            return nil
+        }
+
+        CTFontManagerRegisterFontsForURL(fontURL as CFURL, .process, nil)
+
+        guard
+            let descriptors = CTFontManagerCreateFontDescriptorsFromURL(fontURL as CFURL) as? [CTFontDescriptor],
+            let descriptor = descriptors.first,
+            let postScriptName = CTFontDescriptorCopyAttribute(descriptor, kCTFontNameAttribute) as? String
+        else {
+            return nil
+        }
+
+        guard let probeFont = NSFont(name: postScriptName, size: 24) else {
+            return (postScriptName: postScriptName, weightAxisID: nil)
+        }
+
+        let weightAxisID = (CTFontCopyVariationAxes(probeFont as CTFont) as? [[CFString: Any]])?
+            .first(where: { axis in
+                let axisName = axis[kCTFontVariationAxisNameKey] as? String
+                return axisName?.localizedCaseInsensitiveContains("weight") == true
+            })?[kCTFontVariationAxisIdentifierKey] as? NSNumber
+
+        return (postScriptName: postScriptName, weightAxisID: weightAxisID?.intValue)
+    }()
+
     static func mapSourceSeconds(
         forOutputSeconds outputSeconds: Double,
         timelineSegments: [HighlightTimelineSegment]
@@ -137,7 +177,7 @@ enum OverlayRenderer {
         let gearText = (telemetry.gear > 0 && telemetry.gear != 13) ? "\(telemetry.gear)" : "N"
         if let gearShadow = attributedImage(
             text: gearText,
-            font: NSFont.monospacedDigitSystemFont(ofSize: 138, weight: .bold),
+            font: overlayFont(size: 138, weight: .bold, variationWeight: 700, fallback: .monospacedDigits),
             color: NSColor.black.withAlphaComponent(0.70),
             alignment: .right
         ) {
@@ -147,7 +187,7 @@ enum OverlayRenderer {
         }
         if let gearValue = attributedImage(
             text: gearText,
-            font: NSFont.monospacedDigitSystemFont(ofSize: 138, weight: .bold),
+            font: overlayFont(size: 138, weight: .bold, variationWeight: 700, fallback: .monospacedDigits),
             color: .white,
             alignment: .right
         ) {
@@ -191,7 +231,7 @@ enum OverlayRenderer {
         // Center speed.
         if let speedShadow = attributedImage(
             text: String(format: "%.0f", mph),
-            font: NSFont.monospacedDigitSystemFont(ofSize: 120, weight: .bold),
+            font: overlayFont(size: 128, weight: .medium, variationWeight: 340, fallback: .monospacedDigits),
             color: NSColor.black.withAlphaComponent(0.75),
             alignment: .center
         ) {
@@ -201,7 +241,7 @@ enum OverlayRenderer {
         }
         if let speedNumber = attributedImage(
             text: String(format: "%.0f", mph),
-            font: NSFont.monospacedDigitSystemFont(ofSize: 120, weight: .bold),
+            font: overlayFont(size: 128, weight: .medium, variationWeight: 340, fallback: .monospacedDigits),
             color: .white,
             alignment: .center
         ) {
@@ -211,7 +251,7 @@ enum OverlayRenderer {
         }
         if let speedUnit = attributedImage(
             text: "MPH",
-            font: NSFont.monospacedSystemFont(ofSize: 34, weight: .medium),
+            font: overlayFont(size: 34, weight: .medium, variationWeight: 470, fallback: .monospacedText),
             color: NSColor.white.withAlphaComponent(0.92),
             alignment: .center
         ) {
@@ -245,7 +285,7 @@ enum OverlayRenderer {
         let upG = max(0, -telemetry.lonG)
         let cardinalOffset = gDialRadius + 14
         let cardinalYOffset: CGFloat = -6
-        let cardinalFont = NSFont.monospacedDigitSystemFont(ofSize: 13, weight: .semibold)
+        let cardinalFont = overlayFont(size: 13, weight: .semibold, variationWeight: 520, fallback: .monospacedDigits)
         let cardinalValues: [(CGPoint, Double)] = [
             (CGPoint(x: gDialCenter.x, y: gDialCenter.y + cardinalOffset + cardinalYOffset), upG),
             (CGPoint(x: gDialCenter.x + cardinalOffset, y: gDialCenter.y + cardinalYOffset), rightG),
@@ -267,7 +307,7 @@ enum OverlayRenderer {
 
         if let gTotal = attributedImage(
             text: String(format: "%0.2f G", sample.heldPeakG),
-            font: NSFont.monospacedDigitSystemFont(ofSize: 30, weight: .semibold),
+            font: overlayFont(size: 30, weight: .semibold, variationWeight: 550, fallback: .monospacedDigits),
             color: gForceColor(for: sample.heldPeakG, alpha: 0.95),
             alignment: .center
         ) {
@@ -281,7 +321,7 @@ enum OverlayRenderer {
         hud = sBg.composited(over: hud)
         if let sTitle = attributedImage(
             text: "STEER",
-            font: NSFont.monospacedSystemFont(ofSize: 20, weight: .semibold),
+            font: overlayFont(size: 20, weight: .semibold, variationWeight: 580, fallback: .monospacedText),
             color: .white,
             alignment: .left
         ) {
@@ -289,7 +329,7 @@ enum OverlayRenderer {
         }
         if let sValue = attributedImage(
             text: String(format: "%+0.0f°", steeringDeg),
-            font: NSFont.monospacedDigitSystemFont(ofSize: 56, weight: .bold),
+            font: overlayFont(size: 56, weight: .bold, variationWeight: 680, fallback: .monospacedDigits),
             color: .white,
             alignment: .left
         ) {
@@ -326,7 +366,7 @@ enum OverlayRenderer {
         for n in 0...7 {
             if let tickLabel = attributedImage(
                 text: "\(n)",
-                font: NSFont.monospacedDigitSystemFont(ofSize: 16, weight: .semibold),
+                font: overlayFont(size: 16, weight: .semibold, variationWeight: 530, fallback: .monospacedDigits),
                 color: n >= 6 ? NSColor.systemRed : NSColor.white.withAlphaComponent(0.9),
                 alignment: .center
             ) {
@@ -338,7 +378,7 @@ enum OverlayRenderer {
 
         if let rpmLabel = attributedImage(
             text: String(format: "RPM %.0f", rpm),
-            font: NSFont.monospacedDigitSystemFont(ofSize: 30, weight: .semibold),
+            font: overlayFont(size: 30, weight: .semibold, variationWeight: 560, fallback: .monospacedDigits),
             color: .white,
             alignment: .center
         ) {
@@ -368,7 +408,7 @@ enum OverlayRenderer {
 
             if let text1 = attributedImage(
                 text: line1,
-                font: NSFont.monospacedSystemFont(ofSize: 18, weight: .semibold),
+                font: overlayFont(size: 18, weight: .semibold, variationWeight: 540, fallback: .monospacedText),
                 color: NSColor.white.withAlphaComponent(0.97),
                 alignment: .left
             ) {
@@ -379,7 +419,7 @@ enum OverlayRenderer {
 
             if let text2 = attributedImage(
                 text: line2,
-                font: NSFont.monospacedDigitSystemFont(ofSize: 17, weight: .regular),
+                font: overlayFont(size: 17, weight: .regular, variationWeight: 420, fallback: .monospacedDigits),
                 color: NSColor.white.withAlphaComponent(0.95),
                 alignment: .left
             ) {
@@ -390,6 +430,43 @@ enum OverlayRenderer {
         }
 
         return hud
+    }
+
+    private static func overlayFont(
+        size: CGFloat,
+        weight: NSFont.Weight,
+        variationWeight: CGFloat,
+        fallback: OverlayFontFallback
+    ) -> NSFont {
+        if
+            let metadata = orbitronFontMetadata,
+            let base = NSFont(name: metadata.postScriptName, size: size)
+        {
+            if let weightAxisID = metadata.weightAxisID {
+                let clampedWeight = max(100, min(900, variationWeight))
+                let variedDescriptor = base.fontDescriptor.addingAttributes([
+                    .variation: [NSNumber(value: weightAxisID): NSNumber(value: Double(clampedWeight))]
+                ])
+                if let varied = NSFont(descriptor: variedDescriptor, size: size) {
+                    return varied
+                }
+            }
+
+            let weightedDescriptor = base.fontDescriptor.addingAttributes([
+                .traits: [NSFontDescriptor.TraitKey.weight: weight]
+            ])
+            if let weighted = NSFont(descriptor: weightedDescriptor, size: size) {
+                return weighted
+            }
+            return base
+        }
+
+        switch fallback {
+        case .monospacedDigits:
+            return NSFont.monospacedDigitSystemFont(ofSize: size, weight: weight)
+        case .monospacedText:
+            return NSFont.monospacedSystemFont(ofSize: size, weight: weight)
+        }
     }
 
     static func attributedImage(
