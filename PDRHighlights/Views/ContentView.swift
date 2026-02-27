@@ -109,8 +109,8 @@ struct ContentView: View {
     // MARK: - Computed State
 
     private var primarySelectedFile: DroppedFileItem? {
-        if let selectedKey = tableSelection.first {
-            return viewModel.droppedFiles.first(where: { $0.pathKey == selectedKey })
+        if let selected = viewModel.droppedFiles.first(where: { tableSelection.contains($0.pathKey) }) {
+            return selected
         }
         return viewModel.droppedFiles.first(where: { viewModel.selectedFilePathKeys.contains($0.pathKey) })
     }

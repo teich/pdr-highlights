@@ -57,6 +57,7 @@ final class AppViewModel {
     @ObservationIgnored private var pendingHighlightPreviewPaths: [String] = []
     @ObservationIgnored private var quickScanTasksByPath: [String: Task<Void, Never>] = [:]
     @ObservationIgnored private var highlightPreviewTasksByPath: [String: Task<Void, Never>] = [:]
+    @ObservationIgnored private var highlightPreviewGeneration = 0
     @ObservationIgnored private var thumbnailTasksByPath: [String: Task<Void, Never>] = [:]
     @ObservationIgnored private var processingTask: Task<Void, Never>?
 
@@ -288,6 +289,7 @@ final class AppViewModel {
     }
 
     func invalidateHighlightPreviewCache() {
+        highlightPreviewGeneration += 1
         for task in highlightPreviewTasksByPath.values {
             task.cancel()
         }
@@ -550,18 +552,22 @@ final class AppViewModel {
 
             activeHighlightPreviews += 1
             let selectedFilter = selectedHighlightFilterMode
-            let task = Task { [url = file.url] in
+            let generation = highlightPreviewGeneration
+            let task = Task { [url = file.url, generation] in
+                defer { self.handleHighlightPreviewFinished(for: pathKey) }
                 do {
                     let preview = try await self.extractTelemetryForFilterWithTieringOffMain(
                         from: url,
                         filterMode: selectedFilter
                     )
+                    guard !Task.isCancelled else { return }
+                    guard generation == self.highlightPreviewGeneration else { return }
+                    guard self.droppedFiles.contains(where: { $0.pathKey == pathKey }) else { return }
                     self.highlightPreviewSegmentsByPath[pathKey] = preview.session.highlightSegments
                     self.highlightTierByPath[pathKey] = preview.tierBySegmentKey
                     self.pruneExcludedHighlights(for: pathKey, segments: preview.session.highlightSegments)
-                    self.handleHighlightPreviewFinished(for: pathKey)
                 } catch {
-                    self.handleHighlightPreviewFinished(for: pathKey)
+                    return
                 }
             }
             highlightPreviewTasksByPath[pathKey] = task

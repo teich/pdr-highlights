@@ -290,9 +290,8 @@ struct ExportService {
         as outputType: AVFileType,
         onProgress: @escaping (Double) -> Void
     ) async throws {
-        if FileManager.default.fileExists(atPath: outputURL.path) {
-            try FileManager.default.removeItem(at: outputURL)
-        }
+        let tempOutputURL = temporaryExportURL(for: outputURL)
+        try removeIfExists(at: tempOutputURL)
 
         onProgress(0)
 
@@ -309,14 +308,16 @@ struct ExportService {
 
         do {
             try await withTaskCancellationHandler {
-                try await exportSession.export(to: outputURL, as: outputType)
+                try await exportSession.export(to: tempOutputURL, as: outputType)
             } onCancel: {
                 exportSession.cancelExport()
             }
+            try finalizeExportedFile(tempURL: tempOutputURL, finalURL: outputURL)
             onProgress(1)
             monitor.cancel()
         } catch {
             monitor.cancel()
+            try? removeIfExists(at: tempOutputURL)
             if Task.isCancelled {
                 throw CancellationError()
             }
@@ -355,9 +356,6 @@ struct ExportService {
         guard case let .singleFile(outputURL) = outputTarget else {
             throw ExportError.unsupportedOutputType
         }
-        if FileManager.default.fileExists(atPath: outputURL.path) {
-            try FileManager.default.removeItem(at: outputURL)
-        }
         return outputURL
     }
 
@@ -366,6 +364,28 @@ struct ExportService {
             return ProcessingMode.highlights.defaultOutputName(for: first)
         }
         return "highlights.reel.mp4"
+    }
+
+    func finalizeExportedFile(tempURL: URL, finalURL: URL) throws {
+        let fm = FileManager.default
+        if fm.fileExists(atPath: finalURL.path) {
+            _ = try fm.replaceItemAt(finalURL, withItemAt: tempURL, backupItemName: nil, options: [])
+        } else {
+            try fm.moveItem(at: tempURL, to: finalURL)
+        }
+    }
+
+    private func temporaryExportURL(for outputURL: URL) -> URL {
+        let directory = outputURL.deletingLastPathComponent()
+        let fileName = outputURL.lastPathComponent
+        let token = UUID().uuidString
+        return directory.appendingPathComponent(".\(fileName).\(token).partial")
+    }
+
+    private func removeIfExists(at url: URL) throws {
+        if FileManager.default.fileExists(atPath: url.path) {
+            try FileManager.default.removeItem(at: url)
+        }
     }
 }
 

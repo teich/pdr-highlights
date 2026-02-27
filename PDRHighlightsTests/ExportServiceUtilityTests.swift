@@ -64,18 +64,58 @@ struct ExportServiceUtilityTests {
         }
     }
 
-    @Test("buildHighlightsReelOutputURL removes existing file before export")
-    func buildHighlightsReelOutputURLRemovesExistingFile() throws {
+    @Test("buildHighlightsReelOutputURL preserves existing file until export succeeds")
+    func buildHighlightsReelOutputURLPreservesExistingFile() throws {
         let service = ExportService(outputPathService: OutputPathService())
         let folder = try makeTempDirectory()
         defer { try? FileManager.default.removeItem(at: folder) }
 
         let output = folder.appendingPathComponent("reel.mp4")
-        FileManager.default.createFile(atPath: output.path, contents: Data([1, 2, 3]))
+        let existingData = Data([1, 2, 3])
+        FileManager.default.createFile(atPath: output.path, contents: existingData)
         #expect(FileManager.default.fileExists(atPath: output.path))
 
         _ = try service.buildHighlightsReelOutputURL(from: .singleFile(output))
-        #expect(!FileManager.default.fileExists(atPath: output.path))
+        #expect(FileManager.default.fileExists(atPath: output.path))
+        let currentData = try Data(contentsOf: output)
+        #expect(currentData == existingData)
+    }
+
+    @Test("finalizeExportedFile replaces existing destination and removes temp file")
+    func finalizeExportedFileReplacesExistingDestination() throws {
+        let service = ExportService(outputPathService: OutputPathService())
+        let folder = try makeTempDirectory()
+        defer { try? FileManager.default.removeItem(at: folder) }
+
+        let output = folder.appendingPathComponent("output.mp4")
+        let temp = folder.appendingPathComponent("output.tmp.mp4")
+        FileManager.default.createFile(atPath: output.path, contents: Data([1, 1, 1]))
+        FileManager.default.createFile(atPath: temp.path, contents: Data([2, 2, 2]))
+
+        try service.finalizeExportedFile(tempURL: temp, finalURL: output)
+
+        #expect(FileManager.default.fileExists(atPath: output.path))
+        #expect(!FileManager.default.fileExists(atPath: temp.path))
+        let data = try Data(contentsOf: output)
+        #expect(data == Data([2, 2, 2]))
+    }
+
+    @Test("finalizeExportedFile moves temp file when destination does not exist")
+    func finalizeExportedFileMovesWhenDestinationMissing() throws {
+        let service = ExportService(outputPathService: OutputPathService())
+        let folder = try makeTempDirectory()
+        defer { try? FileManager.default.removeItem(at: folder) }
+
+        let output = folder.appendingPathComponent("output.mp4")
+        let temp = folder.appendingPathComponent("output.tmp.mp4")
+        FileManager.default.createFile(atPath: temp.path, contents: Data([9, 9, 9]))
+
+        try service.finalizeExportedFile(tempURL: temp, finalURL: output)
+
+        #expect(FileManager.default.fileExists(atPath: output.path))
+        #expect(!FileManager.default.fileExists(atPath: temp.path))
+        let data = try Data(contentsOf: output)
+        #expect(data == Data([9, 9, 9]))
     }
 
     @Test("default highlights reel name uses single-input stem")

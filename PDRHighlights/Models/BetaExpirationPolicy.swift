@@ -5,7 +5,7 @@ struct BetaExpirationStatus: Sendable {
     let expirationDate: Date?
     let message: String?
 
-    static let unrestricted = BetaExpirationStatus(
+    nonisolated static let unrestricted = BetaExpirationStatus(
         isExpired: false,
         expirationDate: nil,
         message: nil
