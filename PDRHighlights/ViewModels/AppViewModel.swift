@@ -815,12 +815,13 @@ final class AppViewModel {
         }
 
         let bestKeys = Set(bestSession.highlightSegments.map(\.key))
-        let mergedSegments = mergedByKey.values.sorted {
+        let sortedSegments = mergedByKey.values.sorted {
             if $0.startSecond == $1.startSecond {
                 return $0.endSecond < $1.endSecond
             }
             return $0.startSecond < $1.startSecond
         }
+        let mergedSegments = makeNonOverlappingSegments(from: sortedSegments, bestKeys: bestKeys)
 
         let tiers = Dictionary(uniqueKeysWithValues: mergedSegments.map { segment in
             (segment.key, bestKeys.contains(segment.key) ? HighlightTier.best : HighlightTier.maybeAdditional)
@@ -834,6 +835,60 @@ final class AppViewModel {
             overlaySamplesByDecisecond: maybeSession.overlaySamplesByDecisecond
         )
         return (session: mergedSession, tierBySegmentKey: tiers)
+    }
+
+    private func makeNonOverlappingSegments(
+        from sortedSegments: [PlannedSegment],
+        bestKeys: Set<PlannedSegmentKey>
+    ) -> [PlannedSegment] {
+        var selected: [PlannedSegment] = []
+
+        for segment in sortedSegments {
+            guard let last = selected.last else {
+                selected.append(segment)
+                continue
+            }
+
+            if segment.startSecond <= last.endSecond {
+                if isSegment(segment, preferredOver: last, bestKeys: bestKeys) {
+                    selected[selected.count - 1] = segment
+                }
+            } else {
+                selected.append(segment)
+            }
+        }
+
+        return selected
+    }
+
+    private func isSegment(
+        _ candidate: PlannedSegment,
+        preferredOver existing: PlannedSegment,
+        bestKeys: Set<PlannedSegmentKey>
+    ) -> Bool {
+        let candidateIsBest = bestKeys.contains(candidate.key)
+        let existingIsBest = bestKeys.contains(existing.key)
+        if candidateIsBest != existingIsBest {
+            return candidateIsBest && !existingIsBest
+        }
+
+        if candidate.totalScore != existing.totalScore {
+            return candidate.totalScore > existing.totalScore
+        }
+
+        if candidate.durationSeconds != existing.durationSeconds {
+            return candidate.durationSeconds > existing.durationSeconds
+        }
+
+        if candidate.peakScore != existing.peakScore {
+            return candidate.peakScore > existing.peakScore
+        }
+
+        if candidate.startSecond != existing.startSecond {
+            return candidate.startSecond < existing.startSecond
+        }
+
+        return candidate.endSecond < existing.endSecond
     }
 
     private func updateExportProgress(
