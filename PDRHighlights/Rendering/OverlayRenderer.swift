@@ -49,7 +49,7 @@ enum OverlayRenderer {
 
     private static let overlayFontResourceName = "OverpassMono-VariableFont_wght"
 
-    private static let overlayFontMetadata: (postScriptName: String, weightAxisID: Int?)? = {
+    private nonisolated static let overlayFontMetadata: (postScriptName: String, weightAxisID: Int?)? = {
         guard let fontURL = Bundle.main.url(
             forResource: overlayFontResourceName,
             withExtension: "ttf",
@@ -81,7 +81,7 @@ enum OverlayRenderer {
         return (postScriptName: postScriptName, weightAxisID: weightAxisID?.intValue)
     }()
 
-    static func mapSourceSeconds(
+    nonisolated static func mapSourceSeconds(
         forOutputSeconds outputSeconds: Double,
         timelineSegments: [HighlightTimelineSegment]
     ) -> MappedSourcePoint? {
@@ -97,7 +97,7 @@ enum OverlayRenderer {
         return nil
     }
 
-    static func renderSampleAtSourceSeconds(
+    nonisolated static func renderSampleAtSourceSeconds(
         _ sourceSeconds: Double,
         from samplesByDecisecond: [Int: OverlayTelemetrySample],
         sampleBounds: OverlaySampleBounds? = nil
@@ -173,7 +173,7 @@ enum OverlayRenderer {
         )
     }
 
-    static func sampleBounds(
+    nonisolated static func sampleBounds(
         for samplesByDecisecond: [Int: OverlayTelemetrySample]
     ) -> OverlaySampleBounds? {
         guard
@@ -185,10 +185,11 @@ enum OverlayRenderer {
         return OverlaySampleBounds(minTick: minTick, maxTick: maxTick)
     }
 
-    static func renderOverlayImage(
+    nonisolated static func renderOverlayImage(
         sample: OverlayRenderSample,
         extent: CGRect,
-        debugInfo: OverlayFrameDebugInfo? = nil
+        debugInfo: OverlayFrameDebugInfo? = nil,
+        staticHUD: CIImage? = nil
     ) -> CIImage? {
         let telemetry = sample.telemetry
         let mph = max(0, telemetry.speedMps * 2.2369362921)
@@ -205,7 +206,8 @@ enum OverlayRenderer {
         let largeNumericWeight: NSFont.Weight = .bold
         let largeNumericVariationWeight: CGFloat = 700
 
-        var hud = CIImage.empty()
+        var hud = staticHUD ?? CIImage.empty()
+        let drawsStaticElements = staticHUD == nil
 
         // Top-right gear and brake/throttle bars.
         let gearText = (telemetry.gear > 0 && telemetry.gear != 13) ? "\(telemetry.gear)" : "N"
@@ -248,12 +250,14 @@ enum OverlayRenderer {
         let topStackY = topRowY + 52
         for i in 0..<5 {
             let y = topStackY + CGFloat(i) * (meterH + meterGap)
-            let brkBg = CIImage(color: CIColor(red: 0.4, green: 0.1, blue: 0.1, alpha: 0.35))
-                .cropped(to: CGRect(x: meterX - meterW - 12, y: y, width: meterW, height: meterH))
-            let thrBg = CIImage(color: CIColor(red: 0.1, green: 0.4, blue: 0.1, alpha: 0.35))
-                .cropped(to: CGRect(x: meterX, y: y, width: meterW, height: meterH))
-            hud = brkBg.composited(over: hud)
-            hud = thrBg.composited(over: hud)
+            if drawsStaticElements {
+                let brkBg = CIImage(color: CIColor(red: 0.4, green: 0.1, blue: 0.1, alpha: 0.35))
+                    .cropped(to: CGRect(x: meterX - meterW - 12, y: y, width: meterW, height: meterH))
+                let thrBg = CIImage(color: CIColor(red: 0.1, green: 0.4, blue: 0.1, alpha: 0.35))
+                    .cropped(to: CGRect(x: meterX, y: y, width: meterW, height: meterH))
+                hud = brkBg.composited(over: hud)
+                hud = thrBg.composited(over: hud)
+            }
 
             let brkLevel = telemetry.brake * 5.0
             if brkLevel > Double(i) {
@@ -303,15 +307,17 @@ enum OverlayRenderer {
             let y = topRowY
             hud = speedNumber.transformed(by: CGAffineTransform(translationX: x, y: y)).composited(over: hud)
         }
-        if let speedUnit = attributedImage(
-            text: "MPH",
-            font: overlayFont(size: 34, weight: .medium, variationWeight: 470, fallback: .monospacedText),
-            color: NSColor.white.withAlphaComponent(0.92),
-            alignment: .center
-        ) {
-            let x = (extent.width - speedUnit.extent.width) / 2
-            let y = topRowY - 38
-            hud = speedUnit.transformed(by: CGAffineTransform(translationX: x, y: y)).composited(over: hud)
+        if drawsStaticElements {
+            if let speedUnit = attributedImage(
+                text: "MPH",
+                font: overlayFont(size: 34, weight: .medium, variationWeight: 470, fallback: .monospacedText),
+                color: NSColor.white.withAlphaComponent(0.92),
+                alignment: .center
+            ) {
+                let x = (extent.width - speedUnit.extent.width) / 2
+                let y = topRowY - 38
+                hud = speedUnit.transformed(by: CGAffineTransform(translationX: x, y: y)).composited(over: hud)
+            }
         }
 
         // Left G-force XY circle.
@@ -371,15 +377,17 @@ enum OverlayRenderer {
 
         // Right steering block.
         let sPanel = CGRect(x: uiRight - 230, y: bottomY + 14, width: 230, height: 132)
-        let sBg = CIImage(color: CIColor(red: 0, green: 0, blue: 0, alpha: 0.40)).cropped(to: sPanel)
-        hud = sBg.composited(over: hud)
-        if let sTitle = attributedImage(
-            text: "STEER",
-            font: overlayFont(size: 20, weight: .semibold, variationWeight: 580, fallback: .monospacedText),
-            color: .white,
-            alignment: .left
-        ) {
-            hud = sTitle.transformed(by: CGAffineTransform(translationX: sPanel.minX + 10, y: sPanel.maxY - 34)).composited(over: hud)
+        if drawsStaticElements {
+            let sBg = CIImage(color: CIColor(red: 0, green: 0, blue: 0, alpha: 0.40)).cropped(to: sPanel)
+            hud = sBg.composited(over: hud)
+            if let sTitle = attributedImage(
+                text: "STEER",
+                font: overlayFont(size: 20, weight: .semibold, variationWeight: 580, fallback: .monospacedText),
+                color: .white,
+                alignment: .left
+            ) {
+                hud = sTitle.transformed(by: CGAffineTransform(translationX: sPanel.minX + 10, y: sPanel.maxY - 34)).composited(over: hud)
+            }
         }
         if let sValue = attributedImage(
             text: String(format: "%+0.0f°", steeringDeg),
@@ -392,41 +400,45 @@ enum OverlayRenderer {
 
         // Bottom RPM bar.
         let rpmBar = CGRect(x: extent.width * 0.22, y: bottomY + 0, width: extent.width * 0.56, height: 52)
-        let rpmBg = CIImage(color: CIColor(red: 0.03, green: 0.03, blue: 0.04, alpha: 0.84)).cropped(to: rpmBar)
-        hud = rpmBg.composited(over: hud)
-        let zone1 = CIImage(color: CIColor(red: 0.34, green: 0.78, blue: 0.97, alpha: 0.88))
-            .cropped(to: CGRect(x: rpmBar.minX, y: rpmBar.minY, width: rpmBar.width * 0.58, height: rpmBar.height))
-        let zone2 = CIImage(color: CIColor(red: 0.16, green: 0.30, blue: 0.38, alpha: 0.92))
-            .cropped(to: CGRect(x: rpmBar.minX + rpmBar.width * 0.58, y: rpmBar.minY, width: rpmBar.width * 0.20, height: rpmBar.height))
-        let zone3 = CIImage(color: CIColor(red: 0.45, green: 0.42, blue: 0.08, alpha: 0.92))
-            .cropped(to: CGRect(x: rpmBar.minX + rpmBar.width * 0.78, y: rpmBar.minY, width: rpmBar.width * 0.12, height: rpmBar.height))
-        let zone4 = CIImage(color: CIColor(red: 0.82, green: 0.18, blue: 0.12, alpha: 0.95))
-            .cropped(to: CGRect(x: rpmBar.minX + rpmBar.width * 0.90, y: rpmBar.minY, width: rpmBar.width * 0.10, height: rpmBar.height))
-        hud = zone1.composited(over: hud)
-        hud = zone2.composited(over: hud)
-        hud = zone3.composited(over: hud)
-        hud = zone4.composited(over: hud)
-        let segmentCount = 14
-        for i in 0...segmentCount {
-            let x = rpmBar.minX + (rpmBar.width * CGFloat(i) / CGFloat(segmentCount))
-            let tick = CIImage(color: CIColor(red: 0, green: 0, blue: 0, alpha: 0.55))
-                .cropped(to: CGRect(x: x - 1, y: rpmBar.minY, width: 2, height: rpmBar.height))
-            hud = tick.composited(over: hud)
+        if drawsStaticElements {
+            let rpmBg = CIImage(color: CIColor(red: 0.03, green: 0.03, blue: 0.04, alpha: 0.84)).cropped(to: rpmBar)
+            hud = rpmBg.composited(over: hud)
+            let zone1 = CIImage(color: CIColor(red: 0.34, green: 0.78, blue: 0.97, alpha: 0.88))
+                .cropped(to: CGRect(x: rpmBar.minX, y: rpmBar.minY, width: rpmBar.width * 0.58, height: rpmBar.height))
+            let zone2 = CIImage(color: CIColor(red: 0.16, green: 0.30, blue: 0.38, alpha: 0.92))
+                .cropped(to: CGRect(x: rpmBar.minX + rpmBar.width * 0.58, y: rpmBar.minY, width: rpmBar.width * 0.20, height: rpmBar.height))
+            let zone3 = CIImage(color: CIColor(red: 0.45, green: 0.42, blue: 0.08, alpha: 0.92))
+                .cropped(to: CGRect(x: rpmBar.minX + rpmBar.width * 0.78, y: rpmBar.minY, width: rpmBar.width * 0.12, height: rpmBar.height))
+            let zone4 = CIImage(color: CIColor(red: 0.82, green: 0.18, blue: 0.12, alpha: 0.95))
+                .cropped(to: CGRect(x: rpmBar.minX + rpmBar.width * 0.90, y: rpmBar.minY, width: rpmBar.width * 0.10, height: rpmBar.height))
+            hud = zone1.composited(over: hud)
+            hud = zone2.composited(over: hud)
+            hud = zone3.composited(over: hud)
+            hud = zone4.composited(over: hud)
+            let segmentCount = 14
+            for i in 0...segmentCount {
+                let x = rpmBar.minX + (rpmBar.width * CGFloat(i) / CGFloat(segmentCount))
+                let tick = CIImage(color: CIColor(red: 0, green: 0, blue: 0, alpha: 0.55))
+                    .cropped(to: CGRect(x: x - 1, y: rpmBar.minY, width: 2, height: rpmBar.height))
+                hud = tick.composited(over: hud)
+            }
         }
         let markerX = rpmBar.minX + rpmBar.width * CGFloat(rpmRatio)
         let marker = CIImage(color: CIColor(red: 1, green: 1, blue: 1, alpha: 0.95))
             .cropped(to: CGRect(x: markerX - 1.5, y: rpmBar.minY - 3, width: 3, height: rpmBar.height + 6))
         hud = marker.composited(over: hud)
-        for n in 0...7 {
-            if let tickLabel = attributedImage(
-                text: "\(n)",
-                font: overlayFont(size: 16, weight: .semibold, variationWeight: 530, fallback: .monospacedDigits),
-                color: n >= 6 ? NSColor.systemRed : NSColor.white.withAlphaComponent(0.9),
-                alignment: .center
-            ) {
-                let x = rpmBar.minX + (rpmBar.width * CGFloat(n) / 7.0) - (tickLabel.extent.width / 2)
-                let y = rpmBar.minY - 24
-                hud = tickLabel.transformed(by: CGAffineTransform(translationX: x, y: y)).composited(over: hud)
+        if drawsStaticElements {
+            for n in 0...7 {
+                if let tickLabel = attributedImage(
+                    text: "\(n)",
+                    font: overlayFont(size: 16, weight: .semibold, variationWeight: 530, fallback: .monospacedDigits),
+                    color: n >= 6 ? NSColor.systemRed : NSColor.white.withAlphaComponent(0.9),
+                    alignment: .center
+                ) {
+                    let x = rpmBar.minX + (rpmBar.width * CGFloat(n) / 7.0) - (tickLabel.extent.width / 2)
+                    let y = rpmBar.minY - 24
+                    hud = tickLabel.transformed(by: CGAffineTransform(translationX: x, y: y)).composited(over: hud)
+                }
             }
         }
 
@@ -486,7 +498,94 @@ enum OverlayRenderer {
         return hud
     }
 
-    private static func overlayFont(
+    nonisolated static func renderStaticOverlayImage(extent: CGRect) -> CIImage {
+        let uiRight: CGFloat = extent.width - 26
+        let topY = extent.height - 26
+        let bottomY: CGFloat = 26
+        let topRowY = topY - 170
+        let meterW: CGFloat = 90
+        let meterH: CGFloat = 14
+        let meterGap: CGFloat = 6
+        let gearColumnWidth: CGFloat = 148
+        let meterX = uiRight - gearColumnWidth - meterW - 18
+        let topStackY = topRowY + 52
+        let sPanel = CGRect(x: uiRight - 230, y: bottomY + 14, width: 230, height: 132)
+        let rpmBar = CGRect(x: extent.width * 0.22, y: bottomY + 0, width: extent.width * 0.56, height: 52)
+
+        var hud = CIImage.empty()
+
+        for i in 0..<5 {
+            let y = topStackY + CGFloat(i) * (meterH + meterGap)
+            let brkBg = CIImage(color: CIColor(red: 0.4, green: 0.1, blue: 0.1, alpha: 0.35))
+                .cropped(to: CGRect(x: meterX - meterW - 12, y: y, width: meterW, height: meterH))
+            let thrBg = CIImage(color: CIColor(red: 0.1, green: 0.4, blue: 0.1, alpha: 0.35))
+                .cropped(to: CGRect(x: meterX, y: y, width: meterW, height: meterH))
+            hud = brkBg.composited(over: hud)
+            hud = thrBg.composited(over: hud)
+        }
+
+        if let speedUnit = attributedImage(
+            text: "MPH",
+            font: overlayFont(size: 34, weight: .medium, variationWeight: 470, fallback: .monospacedText),
+            color: NSColor.white.withAlphaComponent(0.92),
+            alignment: .center
+        ) {
+            let x = (extent.width - speedUnit.extent.width) / 2
+            let y = topRowY - 38
+            hud = speedUnit.transformed(by: CGAffineTransform(translationX: x, y: y)).composited(over: hud)
+        }
+
+        let sBg = CIImage(color: CIColor(red: 0, green: 0, blue: 0, alpha: 0.40)).cropped(to: sPanel)
+        hud = sBg.composited(over: hud)
+        if let sTitle = attributedImage(
+            text: "STEER",
+            font: overlayFont(size: 20, weight: .semibold, variationWeight: 580, fallback: .monospacedText),
+            color: .white,
+            alignment: .left
+        ) {
+            hud = sTitle.transformed(by: CGAffineTransform(translationX: sPanel.minX + 10, y: sPanel.maxY - 34)).composited(over: hud)
+        }
+
+        let rpmBg = CIImage(color: CIColor(red: 0.03, green: 0.03, blue: 0.04, alpha: 0.84)).cropped(to: rpmBar)
+        hud = rpmBg.composited(over: hud)
+        let zone1 = CIImage(color: CIColor(red: 0.34, green: 0.78, blue: 0.97, alpha: 0.88))
+            .cropped(to: CGRect(x: rpmBar.minX, y: rpmBar.minY, width: rpmBar.width * 0.58, height: rpmBar.height))
+        let zone2 = CIImage(color: CIColor(red: 0.16, green: 0.30, blue: 0.38, alpha: 0.92))
+            .cropped(to: CGRect(x: rpmBar.minX + rpmBar.width * 0.58, y: rpmBar.minY, width: rpmBar.width * 0.20, height: rpmBar.height))
+        let zone3 = CIImage(color: CIColor(red: 0.45, green: 0.42, blue: 0.08, alpha: 0.92))
+            .cropped(to: CGRect(x: rpmBar.minX + rpmBar.width * 0.78, y: rpmBar.minY, width: rpmBar.width * 0.12, height: rpmBar.height))
+        let zone4 = CIImage(color: CIColor(red: 0.82, green: 0.18, blue: 0.12, alpha: 0.95))
+            .cropped(to: CGRect(x: rpmBar.minX + rpmBar.width * 0.90, y: rpmBar.minY, width: rpmBar.width * 0.10, height: rpmBar.height))
+        hud = zone1.composited(over: hud)
+        hud = zone2.composited(over: hud)
+        hud = zone3.composited(over: hud)
+        hud = zone4.composited(over: hud)
+
+        let segmentCount = 14
+        for i in 0...segmentCount {
+            let x = rpmBar.minX + (rpmBar.width * CGFloat(i) / CGFloat(segmentCount))
+            let tick = CIImage(color: CIColor(red: 0, green: 0, blue: 0, alpha: 0.55))
+                .cropped(to: CGRect(x: x - 1, y: rpmBar.minY, width: 2, height: rpmBar.height))
+            hud = tick.composited(over: hud)
+        }
+
+        for n in 0...7 {
+            if let tickLabel = attributedImage(
+                text: "\(n)",
+                font: overlayFont(size: 16, weight: .semibold, variationWeight: 530, fallback: .monospacedDigits),
+                color: n >= 6 ? NSColor.systemRed : NSColor.white.withAlphaComponent(0.9),
+                alignment: .center
+            ) {
+                let x = rpmBar.minX + (rpmBar.width * CGFloat(n) / 7.0) - (tickLabel.extent.width / 2)
+                let y = rpmBar.minY - 24
+                hud = tickLabel.transformed(by: CGAffineTransform(translationX: x, y: y)).composited(over: hud)
+            }
+        }
+
+        return hud
+    }
+
+    private nonisolated static func overlayFont(
         size: CGFloat,
         weight: NSFont.Weight,
         variationWeight: CGFloat,
@@ -523,7 +622,7 @@ enum OverlayRenderer {
         }
     }
 
-    static func attributedImage(
+    nonisolated static func attributedImage(
         text: String,
         font: NSFont,
         color: NSColor,
@@ -543,7 +642,7 @@ enum OverlayRenderer {
         return filter.outputImage
     }
 
-    static func gForceColor(for gValue: Double, alpha: CGFloat) -> NSColor {
+    nonisolated static func gForceColor(for gValue: Double, alpha: CGFloat) -> NSColor {
         if gValue > 0.9 {
             return NSColor(red: 0.96, green: 0.24, blue: 0.18, alpha: alpha)
         }
@@ -553,7 +652,7 @@ enum OverlayRenderer {
         return NSColor.white.withAlphaComponent(alpha)
     }
 
-    static func renderGForceDial(
+    nonisolated static func renderGForceDial(
         latG: Double,
         lonG: Double,
         history: [GForcePoint],

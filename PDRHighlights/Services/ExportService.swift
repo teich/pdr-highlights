@@ -1,5 +1,6 @@
-import AVFoundation
+@preconcurrency import AVFoundation
 import CoreImage
+import CoreVideo
 import Foundation
 
 protocol ExportServicing {
@@ -78,8 +79,115 @@ struct HighlightsOverlayOptions {
     let debugHUDEnabled: Bool
 }
 
+struct ParallelExportConfig {
+    let workerCount: Int
+    let queueDepth: Int
+    let progressUpdateInterval: TimeInterval
+
+    static var `default`: ParallelExportConfig {
+        let available = ProcessInfo.processInfo.activeProcessorCount
+        let workers = min(8, max(4, available - 1))
+        return ParallelExportConfig(
+            workerCount: workers,
+            queueDepth: workers * 2,
+            progressUpdateInterval: 0.1
+        )
+    }
+}
+
+private struct OverlayExportJob {
+    let asset: AVAsset
+    let duration: CMTime
+    let timelineSegments: [HighlightTimelineSegment]
+    let sampleSources: [[Int: OverlayTelemetrySample]]
+    let sampleSourceLabels: [String]
+    let overlayOptions: HighlightsOverlayOptions
+}
+
+private struct RenderedFrame {
+    let index: Int
+    let presentationTime: CMTime
+    let pixelBuffer: CVPixelBuffer
+}
+
+private final class WorkerContextBox: @unchecked Sendable {
+    let context: CIContext
+
+    init(context: CIContext) {
+        self.context = context
+    }
+}
+
+private final class OverlayRenderSharedState: @unchecked Sendable {
+    nonisolated let timelineSegments: [HighlightTimelineSegment]
+    nonisolated let sampleSources: [[Int: OverlayTelemetrySample]]
+    nonisolated let sampleBoundsBySource: [OverlaySampleBounds?]
+    nonisolated let sampleSourceLabels: [String]
+    nonisolated let overlayOptions: HighlightsOverlayOptions
+    nonisolated let staticHUD: CIImage
+    nonisolated let pixelBufferAttributes: [String: Any]
+    nonisolated let colorSpace: CGColorSpace
+
+    init(
+        timelineSegments: [HighlightTimelineSegment],
+        sampleSources: [[Int: OverlayTelemetrySample]],
+        sampleBoundsBySource: [OverlaySampleBounds?],
+        sampleSourceLabels: [String],
+        overlayOptions: HighlightsOverlayOptions,
+        staticHUD: CIImage,
+        pixelBufferAttributes: [String: Any],
+        colorSpace: CGColorSpace
+    ) {
+        self.timelineSegments = timelineSegments
+        self.sampleSources = sampleSources
+        self.sampleBoundsBySource = sampleBoundsBySource
+        self.sampleSourceLabels = sampleSourceLabels
+        self.overlayOptions = overlayOptions
+        self.staticHUD = staticHUD
+        self.pixelBufferAttributes = pixelBufferAttributes
+        self.colorSpace = colorSpace
+    }
+}
+
+private final class ReaderWriterCancellationBox: @unchecked Sendable {
+    let videoReader: AVAssetReader
+    let audioReader: AVAssetReader?
+    let writer: AVAssetWriter
+
+    init(videoReader: AVAssetReader, audioReader: AVAssetReader?, writer: AVAssetWriter) {
+        self.videoReader = videoReader
+        self.audioReader = audioReader
+        self.writer = writer
+    }
+}
+
+private final class WriterBox: @unchecked Sendable {
+    let writer: AVAssetWriter
+
+    init(writer: AVAssetWriter) {
+        self.writer = writer
+    }
+}
+
+private final class ExportSessionBox: @unchecked Sendable {
+    let session: AVAssetExportSession
+
+    init(session: AVAssetExportSession) {
+        self.session = session
+    }
+}
+
 struct ExportService {
     let outputPathService: OutputPathService
+    private let parallelConfig: ParallelExportConfig
+
+    init(
+        outputPathService: OutputPathService,
+        parallelConfig: ParallelExportConfig = .default
+    ) {
+        self.outputPathService = outputPathService
+        self.parallelConfig = parallelConfig
+    }
 
     func exportFullVideo(
         inputURL: URL,
@@ -114,16 +222,9 @@ struct ExportService {
             throw ExportError.missingVideoTrack
         }
 
-        guard let session = AVAssetExportSession(asset: asset, presetName: AVAssetExportPresetHighestQuality) else {
-            throw ExportError.exportSessionUnavailable
-        }
-
-        session.shouldOptimizeForNetworkUse = false
-        let outputType: AVFileType = session.supportedFileTypes.contains(.mp4)
-            ? .mp4
-            : (session.supportedFileTypes.first ?? .mp4)
-        session.videoComposition = try await buildHighlightOverlayComposition(
+        let job = OverlayExportJob(
             asset: asset,
+            duration: duration,
             timelineSegments: [
                 HighlightTimelineSegment(
                     outputStartSeconds: 0,
@@ -137,7 +238,7 @@ struct ExportService {
             overlayOptions: overlayOptions
         )
 
-        try await export(session, to: outputURL, as: outputType, onProgress: onProgress)
+        try await exportOverlayJob(job, to: outputURL, onProgress: onProgress)
     }
 
     func exportHighlightsReel(
@@ -208,66 +309,433 @@ struct ExportService {
             throw ExportError.noHighlightsSelected
         }
 
-        guard let session = AVAssetExportSession(asset: composition, presetName: AVAssetExportPresetHighestQuality) else {
-            throw ExportError.exportSessionUnavailable
-        }
-
-        session.shouldOptimizeForNetworkUse = false
-        let outputType: AVFileType = session.supportedFileTypes.contains(.mp4)
-            ? .mp4
-            : (session.supportedFileTypes.first ?? .mp4)
-
-        session.videoComposition = try await buildHighlightOverlayComposition(
+        let job = OverlayExportJob(
             asset: composition,
+            duration: cursor,
             timelineSegments: timelineSegments,
             sampleSources: sampleSources,
             sampleSourceLabels: sampleSourceLabels,
             overlayOptions: overlayOptions
         )
 
-        try await export(session, to: outputURL, as: outputType, onProgress: onProgress)
+        try await exportOverlayJob(job, to: outputURL, onProgress: onProgress)
     }
 
-    func buildHighlightOverlayComposition(
-        asset: AVAsset,
-        timelineSegments: [HighlightTimelineSegment],
-        sampleSources: [[Int: OverlayTelemetrySample]],
-        sampleSourceLabels: [String],
-        overlayOptions: HighlightsOverlayOptions
-    ) async throws -> AVVideoComposition {
-        let sampleBoundsBySource = sampleSources.map { OverlayRenderer.sampleBounds(for: $0) }
+    private func exportOverlayJob(
+        _ job: OverlayExportJob,
+        to outputURL: URL,
+        onProgress: @escaping (Double) -> Void
+    ) async throws {
+        let tempOutputURL = temporaryExportURL(for: outputURL)
+        try removeIfExists(at: tempOutputURL)
 
-        return try await AVVideoComposition.videoComposition(with: asset, applyingCIFiltersWithHandler: { request in
-            let sourceImage = request.sourceImage
-            let outputSeconds = request.compositionTime.seconds
+        onProgress(0)
 
-            guard let mapped = OverlayRenderer.mapSourceSeconds(
-                forOutputSeconds: outputSeconds,
-                timelineSegments: timelineSegments
-            ),
-            mapped.sampleSourceIndex >= 0,
-            mapped.sampleSourceIndex < sampleSources.count,
-            let sampleBounds = sampleBoundsBySource[mapped.sampleSourceIndex],
-            let sample = OverlayRenderer.renderSampleAtSourceSeconds(
-                max(0, mapped.sourceSeconds + overlayOptions.timeOffsetSeconds),
-                from: sampleSources[mapped.sampleSourceIndex],
-                sampleBounds: sampleBounds
+        do {
+            try await runOverlayPipeline(
+                job: job,
+                outputURL: tempOutputURL,
+                onProgress: onProgress
             )
-            else {
-                request.finish(with: sourceImage, context: nil)
-                return
+            try finalizeExportedFile(tempURL: tempOutputURL, finalURL: outputURL)
+            onProgress(1)
+        } catch {
+            try? removeIfExists(at: tempOutputURL)
+            if Task.isCancelled {
+                throw CancellationError()
+            }
+            throw error
+        }
+    }
+
+    private func runOverlayPipeline(
+        job: OverlayExportJob,
+        outputURL: URL,
+        onProgress: @escaping (Double) -> Void
+    ) async throws {
+        let videoTrack = try await requirePrimaryVideoTrack(in: job.asset)
+        let audioTrack = try await job.asset.loadTracks(withMediaType: .audio).first
+
+        let naturalSize = try await videoTrack.load(.naturalSize)
+        let preferredTransform = try await videoTrack.load(.preferredTransform)
+        let nominalFrameRate = Double(try await videoTrack.load(.nominalFrameRate))
+        let sourceEstimatedDataRate = Double(try await videoTrack.load(.estimatedDataRate))
+
+        let width = max(1, Int(naturalSize.width.rounded(.up)))
+        let height = max(1, Int(naturalSize.height.rounded(.up)))
+        let renderSize = CGSize(width: width, height: height)
+
+        let videoReader = try AVAssetReader(asset: job.asset)
+        let videoOutput = AVAssetReaderTrackOutput(
+            track: videoTrack,
+            outputSettings: [
+                kCVPixelBufferPixelFormatTypeKey as String: Int(kCVPixelFormatType_32BGRA),
+                kCVPixelBufferMetalCompatibilityKey as String: true,
+            ]
+        )
+        videoOutput.alwaysCopiesSampleData = false
+        guard videoReader.canAdd(videoOutput) else {
+            throw ExportError.exportFailed("Failed to configure video reader output")
+        }
+        videoReader.add(videoOutput)
+
+        let writer = try AVAssetWriter(outputURL: outputURL, fileType: .mp4)
+        let videoInput = AVAssetWriterInput(
+            mediaType: .video,
+            outputSettings: makeVideoOutputSettings(
+                size: renderSize,
+                nominalFrameRate: nominalFrameRate,
+                sourceEstimatedDataRate: sourceEstimatedDataRate
+            )
+        )
+        videoInput.expectsMediaDataInRealTime = false
+        videoInput.transform = preferredTransform
+        guard writer.canAdd(videoInput) else {
+            throw ExportError.exportFailed("Failed to configure video writer input")
+        }
+        writer.add(videoInput)
+
+        let pixelBufferAttributes: [String: Any] = [
+            kCVPixelBufferPixelFormatTypeKey as String: Int(kCVPixelFormatType_32BGRA),
+            kCVPixelBufferWidthKey as String: width,
+            kCVPixelBufferHeightKey as String: height,
+            kCVPixelBufferCGImageCompatibilityKey as String: true,
+            kCVPixelBufferCGBitmapContextCompatibilityKey as String: true,
+        ]
+
+        let pixelBufferAdaptor = AVAssetWriterInputPixelBufferAdaptor(
+            assetWriterInput: videoInput,
+            sourcePixelBufferAttributes: pixelBufferAttributes
+        )
+
+        var audioPipeline: (reader: AVAssetReader, output: AVAssetReaderTrackOutput, input: AVAssetWriterInput)?
+        if let audioTrack, let formatHint = try await audioTrack.load(.formatDescriptions).first {
+            let nextAudioReader = try AVAssetReader(asset: job.asset)
+            let nextAudioOutput = AVAssetReaderTrackOutput(track: audioTrack, outputSettings: nil)
+            nextAudioOutput.alwaysCopiesSampleData = false
+
+            let nextAudioInput = AVAssetWriterInput(
+                mediaType: .audio,
+                outputSettings: nil,
+                sourceFormatHint: formatHint
+            )
+            nextAudioInput.expectsMediaDataInRealTime = false
+
+            if nextAudioReader.canAdd(nextAudioOutput), writer.canAdd(nextAudioInput) {
+                nextAudioReader.add(nextAudioOutput)
+                writer.add(nextAudioInput)
+                audioPipeline = (nextAudioReader, nextAudioOutput, nextAudioInput)
+            }
+        }
+
+        let sampleBoundsBySource = job.sampleSources.map { OverlayRenderer.sampleBounds(for: $0) }
+        let staticHUD = OverlayRenderer.renderStaticOverlayImage(
+            extent: CGRect(origin: .zero, size: renderSize)
+        )
+
+        let sharedState = OverlayRenderSharedState(
+            timelineSegments: job.timelineSegments,
+            sampleSources: job.sampleSources,
+            sampleBoundsBySource: sampleBoundsBySource,
+            sampleSourceLabels: job.sampleSourceLabels,
+            overlayOptions: job.overlayOptions,
+            staticHUD: staticHUD,
+            pixelBufferAttributes: pixelBufferAttributes,
+            colorSpace: CGColorSpaceCreateDeviceRGB()
+        )
+
+        let workerCount = max(1, min(parallelConfig.workerCount, parallelConfig.queueDepth))
+        let workerContexts = (0..<workerCount).map { _ in
+            WorkerContextBox(context: CIContext(options: [.cacheIntermediates: false]))
+        }
+
+        guard writer.startWriting() else {
+            throw ExportError.exportFailed(Self.errorMessage(prefix: "Failed to start writer", error: writer.error))
+        }
+        guard videoReader.startReading() else {
+            throw ExportError.exportFailed(Self.errorMessage(prefix: "Failed to start video reader", error: videoReader.error))
+        }
+        if let audioPipeline, !audioPipeline.reader.startReading() {
+            throw ExportError.exportFailed(
+                Self.errorMessage(
+                    prefix: "Failed to start audio reader",
+                    error: audioPipeline.reader.error
+                )
+            )
+        }
+        let cancellationBox = ReaderWriterCancellationBox(
+            videoReader: videoReader,
+            audioReader: audioPipeline?.reader,
+            writer: writer
+        )
+
+        writer.startSession(atSourceTime: .zero)
+
+        let totalSeconds = max(0.001, job.duration.seconds)
+        var nextFrameIndex = 0
+        var nextWriteIndex = 0
+        var pending: [Int: RenderedFrame] = [:]
+        var lastProgressUpdate = Date.distantPast
+        var lastAppendedVideoTime: CMTime?
+
+        func appendFrame(_ frame: RenderedFrame) async throws {
+            while !videoInput.isReadyForMoreMediaData {
+                try Task.checkCancellation()
+                if writer.status == .failed {
+                    throw ExportError.exportFailed(Self.errorMessage(prefix: "Writer failed while waiting for video input", error: writer.error))
+                }
+                if writer.status == .cancelled {
+                    throw CancellationError()
+                }
+                try await Task.sleep(nanoseconds: 1_000_000)
             }
 
+            var presentationTime = frame.presentationTime
+            if let lastTime = lastAppendedVideoTime, CMTimeCompare(presentationTime, lastTime) <= 0 {
+                presentationTime = CMTimeAdd(lastTime, CMTime(value: 1, timescale: 60_000))
+            }
+
+            if !pixelBufferAdaptor.append(frame.pixelBuffer, withPresentationTime: presentationTime) {
+                throw ExportError.exportFailed(Self.errorMessage(prefix: "Failed while appending video", error: writer.error))
+            }
+            lastAppendedVideoTime = presentationTime
+
+            let now = Date()
+            if now.timeIntervalSince(lastProgressUpdate) >= parallelConfig.progressUpdateInterval {
+                lastProgressUpdate = now
+                let progress = min(0.999, max(0, presentationTime.seconds / totalSeconds))
+                await MainActor.run {
+                    onProgress(progress)
+                }
+            }
+        }
+
+        func flushPendingFrames() async throws {
+            while let frame = pending.removeValue(forKey: nextWriteIndex) {
+                try await appendFrame(frame)
+                nextWriteIndex += 1
+            }
+        }
+
+        do {
+            try await withTaskCancellationHandler {
+                let audioTask: Task<Void, Error>? = audioPipeline.map { audioPipeline in
+                    Task(priority: .userInitiated) {
+                        try await copyAudioSamples(
+                            from: audioPipeline.output,
+                            to: audioPipeline.input,
+                            writer: writer
+                        )
+                        audioPipeline.input.markAsFinished()
+                    }
+                }
+
+                try await withThrowingTaskGroup(of: RenderedFrame.self) { group in
+                    var inFlight = 0
+
+                    while let sampleBuffer = videoOutput.copyNextSampleBuffer() {
+                        try Task.checkCancellation()
+
+                        let frameIndex = nextFrameIndex
+                        nextFrameIndex += 1
+                        let worker = workerContexts[frameIndex % workerContexts.count]
+
+                        group.addTask {
+                            try Self.renderFrame(
+                                index: frameIndex,
+                                sampleBuffer: sampleBuffer,
+                                sharedState: sharedState,
+                                context: worker.context
+                            )
+                        }
+                        inFlight += 1
+
+                        while inFlight >= parallelConfig.queueDepth {
+                            guard let rendered = try await group.next() else { break }
+                            inFlight -= 1
+                            pending[rendered.index] = rendered
+                            try await flushPendingFrames()
+                        }
+                    }
+
+                    while inFlight > 0 {
+                        guard let rendered = try await group.next() else { break }
+                        inFlight -= 1
+                        pending[rendered.index] = rendered
+                        try await flushPendingFrames()
+                    }
+                }
+
+                if videoReader.status == .failed {
+                    throw ExportError.exportFailed(
+                        Self.errorMessage(prefix: "Video reader failed", error: videoReader.error)
+                    )
+                }
+
+                videoInput.markAsFinished()
+
+                if let audioPipeline {
+                    try await audioTask?.value
+
+                    if audioPipeline.reader.status == .failed {
+                        throw ExportError.exportFailed(
+                            Self.errorMessage(prefix: "Audio reader failed", error: audioPipeline.reader.error)
+                        )
+                    }
+                }
+
+                try await finishWriting(writer)
+
+                if writer.status == .failed {
+                    throw ExportError.exportFailed(Self.errorMessage(prefix: "Writer failed", error: writer.error))
+                }
+            } onCancel: {
+                cancellationBox.videoReader.cancelReading()
+                cancellationBox.audioReader?.cancelReading()
+                cancellationBox.writer.cancelWriting()
+            }
+        } catch {
+            videoReader.cancelReading()
+            audioPipeline?.reader.cancelReading()
+            writer.cancelWriting()
+            throw error
+        }
+    }
+
+    private func requirePrimaryVideoTrack(in asset: AVAsset) async throws -> AVAssetTrack {
+        let videoTracks = try await asset.loadTracks(withMediaType: .video)
+        guard let first = videoTracks.first else {
+            throw ExportError.missingVideoTrack
+        }
+        return first
+    }
+
+    private func makeVideoOutputSettings(
+        size: CGSize,
+        nominalFrameRate: Double,
+        sourceEstimatedDataRate: Double
+    ) -> [String: Any] {
+        let fps = max(24, nominalFrameRate > 0 ? nominalFrameRate : 30)
+        let pixelCount = max(1, size.width * size.height)
+        let baselineBitRate = pixelCount * fps * 0.20
+        let sourceBitRate = max(0, sourceEstimatedDataRate)
+        let sourceTargetBitRate = sourceBitRate > 0 ? sourceBitRate * 1.10 : 0
+        let selectedBitRate = max(baselineBitRate, sourceTargetBitRate)
+        let averageBitRate = Int(max(10_000_000, min(120_000_000, selectedBitRate)))
+
+        return [
+            AVVideoCodecKey: AVVideoCodecType.h264,
+            AVVideoWidthKey: Int(size.width),
+            AVVideoHeightKey: Int(size.height),
+            AVVideoCompressionPropertiesKey: [
+                AVVideoAverageBitRateKey: averageBitRate,
+                AVVideoProfileLevelKey: AVVideoProfileLevelH264HighAutoLevel,
+            ],
+        ]
+    }
+
+    private func copyAudioSamples(
+        from output: AVAssetReaderTrackOutput,
+        to input: AVAssetWriterInput,
+        writer: AVAssetWriter
+    ) async throws {
+        while let sampleBuffer = output.copyNextSampleBuffer() {
+            try Task.checkCancellation()
+
+            while !input.isReadyForMoreMediaData {
+                try Task.checkCancellation()
+                if writer.status == .failed {
+                    throw ExportError.exportFailed(Self.errorMessage(prefix: "Writer failed while waiting for audio input", error: writer.error))
+                }
+                if writer.status == .cancelled {
+                    throw CancellationError()
+                }
+                try await Task.sleep(nanoseconds: 1_000_000)
+            }
+
+            if !input.append(sampleBuffer) {
+                throw ExportError.exportFailed(Self.errorMessage(prefix: "Failed while appending audio", error: writer.error))
+            }
+        }
+    }
+
+    private func finishWriting(_ writer: AVAssetWriter) async throws {
+        let box = WriterBox(writer: writer)
+        try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
+            box.writer.finishWriting {
+                if let error = box.writer.error {
+                    continuation.resume(throwing: ExportError.exportFailed(error.localizedDescription))
+                    return
+                }
+                continuation.resume(returning: ())
+            }
+        }
+    }
+
+    private nonisolated static func createPixelBuffer(
+        width: Int,
+        height: Int,
+        sharedState: OverlayRenderSharedState
+    ) throws -> CVPixelBuffer {
+        var fallbackBuffer: CVPixelBuffer?
+        let status = CVPixelBufferCreate(
+            kCFAllocatorDefault,
+            width,
+            height,
+            kCVPixelFormatType_32BGRA,
+            sharedState.pixelBufferAttributes as CFDictionary,
+            &fallbackBuffer
+        )
+        guard status == kCVReturnSuccess, let fallbackBuffer else {
+            throw ExportError.exportFailed("Failed to allocate render buffer")
+        }
+        return fallbackBuffer
+    }
+
+    private nonisolated static func errorMessage(prefix: String, error: Error?) -> String {
+        if let error {
+            return "\(prefix): \(error.localizedDescription)"
+        }
+        return prefix
+    }
+
+    private nonisolated static func renderFrame(
+        index: Int,
+        sampleBuffer: CMSampleBuffer,
+        sharedState: OverlayRenderSharedState,
+        context: CIContext
+    ) throws -> RenderedFrame {
+        guard let sourceBuffer = CMSampleBufferGetImageBuffer(sampleBuffer) else {
+            throw ExportError.exportFailed("Video sample is missing image buffer")
+        }
+
+        let presentationTime = CMSampleBufferGetPresentationTimeStamp(sampleBuffer)
+        let sourceImage = CIImage(cvPixelBuffer: sourceBuffer)
+        let outputSeconds = max(0, presentationTime.seconds)
+
+        let outputImage: CIImage
+        if let mapped = OverlayRenderer.mapSourceSeconds(
+            forOutputSeconds: outputSeconds,
+            timelineSegments: sharedState.timelineSegments
+        ),
+        mapped.sampleSourceIndex >= 0,
+        mapped.sampleSourceIndex < sharedState.sampleSources.count,
+        let sampleBounds = sharedState.sampleBoundsBySource[mapped.sampleSourceIndex],
+        let sample = OverlayRenderer.renderSampleAtSourceSeconds(
+            max(0, mapped.sourceSeconds + sharedState.overlayOptions.timeOffsetSeconds),
+            from: sharedState.sampleSources[mapped.sampleSourceIndex],
+            sampleBounds: sampleBounds
+        ) {
             let debugInfo: OverlayFrameDebugInfo?
-            if overlayOptions.debugHUDEnabled {
-                let sourceLabel = mapped.sampleSourceIndex < sampleSourceLabels.count
-                    ? sampleSourceLabels[mapped.sampleSourceIndex]
+            if sharedState.overlayOptions.debugHUDEnabled {
+                let sourceLabel = mapped.sampleSourceIndex < sharedState.sampleSourceLabels.count
+                    ? sharedState.sampleSourceLabels[mapped.sampleSourceIndex]
                     : nil
                 debugInfo = OverlayFrameDebugInfo(
                     outputSeconds: outputSeconds,
                     mappedSourceSeconds: mapped.sourceSeconds,
-                    adjustedSourceSeconds: max(0, mapped.sourceSeconds + overlayOptions.timeOffsetSeconds),
-                    timeOffsetSeconds: overlayOptions.timeOffsetSeconds,
+                    adjustedSourceSeconds: max(0, mapped.sourceSeconds + sharedState.overlayOptions.timeOffsetSeconds),
+                    timeOffsetSeconds: sharedState.overlayOptions.timeOffsetSeconds,
                     sampleSourceIndex: mapped.sampleSourceIndex,
                     sampleSourceLabel: sourceLabel
                 )
@@ -275,17 +743,37 @@ struct ExportService {
                 debugInfo = nil
             }
 
-            guard let hud = OverlayRenderer.renderOverlayImage(
+            if let hud = OverlayRenderer.renderOverlayImage(
                 sample: sample,
                 extent: sourceImage.extent,
-                debugInfo: debugInfo
-            ) else {
-                request.finish(with: sourceImage, context: nil)
-                return
+                debugInfo: debugInfo,
+                staticHUD: sharedState.staticHUD
+            ) {
+                outputImage = hud.composited(over: sourceImage)
+            } else {
+                outputImage = sourceImage
             }
+        } else {
+            outputImage = sourceImage
+        }
 
-            request.finish(with: hud.composited(over: sourceImage), context: nil)
-        })
+        let renderBuffer = try Self.createPixelBuffer(
+            width: CVPixelBufferGetWidth(sourceBuffer),
+            height: CVPixelBufferGetHeight(sourceBuffer),
+            sharedState: sharedState
+        )
+        context.render(
+            outputImage,
+            to: renderBuffer,
+            bounds: sourceImage.extent,
+            colorSpace: sharedState.colorSpace
+        )
+
+        return RenderedFrame(
+            index: index,
+            presentationTime: presentationTime,
+            pixelBuffer: renderBuffer
+        )
     }
 
     func export(
@@ -309,12 +797,13 @@ struct ExportService {
             }
         }
         let exportSession = session
+        let exportSessionBox = ExportSessionBox(session: exportSession)
 
         do {
             try await withTaskCancellationHandler {
                 try await exportSession.export(to: tempOutputURL, as: outputType)
             } onCancel: {
-                exportSession.cancelExport()
+                exportSessionBox.session.cancelExport()
             }
             try finalizeExportedFile(tempURL: tempOutputURL, finalURL: outputURL)
             onProgress(1)
