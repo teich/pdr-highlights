@@ -47,14 +47,14 @@ enum OverlayRenderer {
         case monospacedText
     }
 
-    private static let orbitronResourceName = "Orbitron-VariableFont_wght"
+    private static let overlayFontResourceName = "OverpassMono-VariableFont_wght"
 
-    private static let orbitronFontMetadata: (postScriptName: String, weightAxisID: Int?)? = {
+    private static let overlayFontMetadata: (postScriptName: String, weightAxisID: Int?)? = {
         guard let fontURL = Bundle.main.url(
-            forResource: orbitronResourceName,
+            forResource: overlayFontResourceName,
             withExtension: "ttf",
             subdirectory: "Fonts"
-        ) ?? Bundle.main.url(forResource: orbitronResourceName, withExtension: "ttf") else {
+        ) ?? Bundle.main.url(forResource: overlayFontResourceName, withExtension: "ttf") else {
             return nil
         }
 
@@ -201,6 +201,9 @@ enum OverlayRenderer {
         let uiRight: CGFloat = extent.width - 26
         let topY = extent.height - 26
         let bottomY: CGFloat = 26
+        let topRowY = topY - 170
+        let largeNumericWeight: NSFont.Weight = .bold
+        let largeNumericVariationWeight: CGFloat = 700
 
         var hud = CIImage.empty()
 
@@ -208,22 +211,32 @@ enum OverlayRenderer {
         let gearText = (telemetry.gear > 0 && telemetry.gear != 13) ? "\(telemetry.gear)" : "N"
         if let gearShadow = attributedImage(
             text: gearText,
-            font: overlayFont(size: 138, weight: .bold, variationWeight: 700, fallback: .monospacedDigits),
+            font: overlayFont(
+                size: 138,
+                weight: largeNumericWeight,
+                variationWeight: largeNumericVariationWeight,
+                fallback: .monospacedDigits
+            ),
             color: NSColor.black.withAlphaComponent(0.70),
             alignment: .right
         ) {
             let x = uiRight - gearShadow.extent.width + 2
-            let y = topY - 162 - 2
+            let y = topRowY - 2
             hud = gearShadow.transformed(by: CGAffineTransform(translationX: x, y: y)).composited(over: hud)
         }
         if let gearValue = attributedImage(
             text: gearText,
-            font: overlayFont(size: 138, weight: .bold, variationWeight: 700, fallback: .monospacedDigits),
+            font: overlayFont(
+                size: 138,
+                weight: largeNumericWeight,
+                variationWeight: largeNumericVariationWeight,
+                fallback: .monospacedDigits
+            ),
             color: .white,
             alignment: .right
         ) {
             let x = uiRight - gearValue.extent.width
-            let y = topY - 162
+            let y = topRowY
             hud = gearValue.transformed(by: CGAffineTransform(translationX: x, y: y)).composited(over: hud)
         }
 
@@ -232,7 +245,7 @@ enum OverlayRenderer {
         let meterGap: CGFloat = 6
         let gearColumnWidth: CGFloat = 148
         let meterX = uiRight - gearColumnWidth - meterW - 18
-        let topStackY = topY - 170
+        let topStackY = topRowY + 52
         for i in 0..<5 {
             let y = topStackY + CGFloat(i) * (meterH + meterGap)
             let brkBg = CIImage(color: CIColor(red: 0.4, green: 0.1, blue: 0.1, alpha: 0.35))
@@ -262,22 +275,32 @@ enum OverlayRenderer {
         // Center speed.
         if let speedShadow = attributedImage(
             text: String(format: "%.0f", mph),
-            font: overlayFont(size: 128, weight: .medium, variationWeight: 340, fallback: .monospacedDigits),
+            font: overlayFont(
+                size: 128,
+                weight: largeNumericWeight,
+                variationWeight: largeNumericVariationWeight,
+                fallback: .monospacedDigits
+            ),
             color: NSColor.black.withAlphaComponent(0.75),
             alignment: .center
         ) {
             let x = (extent.width - speedShadow.extent.width) / 2 + 2
-            let y = topY - 170 - 2
+            let y = topRowY - 2
             hud = speedShadow.transformed(by: CGAffineTransform(translationX: x, y: y)).composited(over: hud)
         }
         if let speedNumber = attributedImage(
             text: String(format: "%.0f", mph),
-            font: overlayFont(size: 128, weight: .medium, variationWeight: 340, fallback: .monospacedDigits),
+            font: overlayFont(
+                size: 128,
+                weight: largeNumericWeight,
+                variationWeight: largeNumericVariationWeight,
+                fallback: .monospacedDigits
+            ),
             color: .white,
             alignment: .center
         ) {
             let x = (extent.width - speedNumber.extent.width) / 2
-            let y = topY - 170
+            let y = topRowY
             hud = speedNumber.transformed(by: CGAffineTransform(translationX: x, y: y)).composited(over: hud)
         }
         if let speedUnit = attributedImage(
@@ -287,7 +310,7 @@ enum OverlayRenderer {
             alignment: .center
         ) {
             let x = (extent.width - speedUnit.extent.width) / 2
-            let y = topY - 230
+            let y = topRowY - 38
             hud = speedUnit.transformed(by: CGAffineTransform(translationX: x, y: y)).composited(over: hud)
         }
 
@@ -470,7 +493,7 @@ enum OverlayRenderer {
         fallback: OverlayFontFallback
     ) -> NSFont {
         if
-            let metadata = orbitronFontMetadata,
+            let metadata = overlayFontMetadata,
             let base = NSFont(name: metadata.postScriptName, size: size)
         {
             if let weightAxisID = metadata.weightAxisID {
