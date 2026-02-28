@@ -36,6 +36,11 @@ struct HighlightTimelineSegment {
     let sampleSourceIndex: Int
 }
 
+struct OverlaySampleBounds {
+    let minTick: Int
+    let maxTick: Int
+}
+
 enum OverlayRenderer {
     private enum OverlayFontFallback {
         case monospacedDigits
@@ -94,12 +99,22 @@ enum OverlayRenderer {
 
     static func renderSampleAtSourceSeconds(
         _ sourceSeconds: Double,
-        from samplesByDecisecond: [Int: OverlayTelemetrySample]
+        from samplesByDecisecond: [Int: OverlayTelemetrySample],
+        sampleBounds: OverlaySampleBounds? = nil
     ) -> OverlayRenderSample? {
+        guard
+            let resolvedBounds = sampleBounds ?? OverlayRenderer.sampleBounds(for: samplesByDecisecond),
+            let firstSample = samplesByDecisecond[resolvedBounds.minTick],
+            let lastSample = samplesByDecisecond[resolvedBounds.maxTick]
+        else {
+            return nil
+        }
+
         let scaled = max(0, sourceSeconds * 10.0)
         let lowerTick = Int(floor(scaled))
         let upperTick = lowerTick + 1
         let t = scaled - Double(lowerTick)
+        let clampedTick = min(max(lowerTick, resolvedBounds.minTick), resolvedBounds.maxTick)
 
         let current: OverlayTelemetrySample
         if let lower = samplesByDecisecond[lowerTick], let upper = samplesByDecisecond[upperTick] {
@@ -118,14 +133,18 @@ enum OverlayRenderer {
             current = lower
         } else if let upper = samplesByDecisecond[upperTick] {
             current = upper
+        } else if lowerTick < resolvedBounds.minTick {
+            current = firstSample
+        } else if lowerTick > resolvedBounds.maxTick {
+            current = lastSample
         } else {
             return nil
         }
 
         let historyWindowTicks = 15
-        let historyStartTick = max(0, lowerTick - historyWindowTicks)
+        let historyStartTick = max(resolvedBounds.minTick, clampedTick - historyWindowTicks)
         var historyPoints: [GForcePoint] = []
-        for tick in historyStartTick...lowerTick {
+        for tick in historyStartTick...clampedTick {
             if let sample = samplesByDecisecond[tick] {
                 historyPoints.append(GForcePoint(latG: sample.latG, lonG: sample.lonG))
             }
@@ -136,10 +155,10 @@ enum OverlayRenderer {
 
         let currentTotalG = hypot(current.latG, current.lonG)
         let holdWindowTicks = 5
-        let holdStartTick = max(0, lowerTick - holdWindowTicks)
+        let holdStartTick = max(resolvedBounds.minTick, clampedTick - holdWindowTicks)
         var heldPeakG = currentTotalG
-        if holdStartTick <= lowerTick {
-            for tick in holdStartTick...lowerTick {
+        if holdStartTick <= clampedTick {
+            for tick in holdStartTick...clampedTick {
                 if let sample = samplesByDecisecond[tick] {
                     heldPeakG = max(heldPeakG, hypot(sample.latG, sample.lonG))
                 }
@@ -152,6 +171,18 @@ enum OverlayRenderer {
             currentTotalG: currentTotalG,
             heldPeakG: heldPeakG
         )
+    }
+
+    static func sampleBounds(
+        for samplesByDecisecond: [Int: OverlayTelemetrySample]
+    ) -> OverlaySampleBounds? {
+        guard
+            let minTick = samplesByDecisecond.keys.min(),
+            let maxTick = samplesByDecisecond.keys.max()
+        else {
+            return nil
+        }
+        return OverlaySampleBounds(minTick: minTick, maxTick: maxTick)
     }
 
     static func renderOverlayImage(

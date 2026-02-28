@@ -235,7 +235,9 @@ struct ExportService {
         sampleSourceLabels: [String],
         overlayOptions: HighlightsOverlayOptions
     ) async throws -> AVVideoComposition {
-        try await AVVideoComposition.videoComposition(with: asset, applyingCIFiltersWithHandler: { request in
+        let sampleBoundsBySource = sampleSources.map { OverlayRenderer.sampleBounds(for: $0) }
+
+        return try await AVVideoComposition.videoComposition(with: asset, applyingCIFiltersWithHandler: { request in
             let sourceImage = request.sourceImage
             let outputSeconds = request.compositionTime.seconds
 
@@ -245,9 +247,11 @@ struct ExportService {
             ),
             mapped.sampleSourceIndex >= 0,
             mapped.sampleSourceIndex < sampleSources.count,
+            let sampleBounds = sampleBoundsBySource[mapped.sampleSourceIndex],
             let sample = OverlayRenderer.renderSampleAtSourceSeconds(
                 max(0, mapped.sourceSeconds + overlayOptions.timeOffsetSeconds),
-                from: sampleSources[mapped.sampleSourceIndex]
+                from: sampleSources[mapped.sampleSourceIndex],
+                sampleBounds: sampleBounds
             )
             else {
                 request.finish(with: sourceImage, context: nil)

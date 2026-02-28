@@ -89,7 +89,7 @@ extension BasicTelemetryExtractionService {
         packetRecords: [PacketRecord],
         metadata: MetadataSummary,
         resolved: ResolvedChannels,
-        maxPackets: Int,
+        maxPackets: Int?,
         includeFeatureBuckets: Bool
     ) -> (overlaySamplesByDecisecond: [Int: OverlayTelemetrySample], bucketsBySecond: [Int: FeatureBucket]) {
         guard !packetRecords.isEmpty else {
@@ -112,13 +112,21 @@ extension BasicTelemetryExtractionService {
         }
 
         var partialByDecisecond: [Int: PartialOverlaySample] = [:]
-        partialByDecisecond.reserveCapacity(max(1, maxPackets))
+        let estimatedPacketCount = maxPackets.map { min($0, packetRecords.count) } ?? packetRecords.count
+        partialByDecisecond.reserveCapacity(max(1, estimatedPacketCount))
         var minDecisecond: Int?
         var maxDecisecond: Int?
         var bucketsBySecond: [Int: FeatureBucket] = [:]
 
+        let packetsToDecode: ArraySlice<PacketRecord>
+        if let maxPackets {
+            packetsToDecode = packetRecords.prefix(maxPackets)
+        } else {
+            packetsToDecode = packetRecords[...]
+        }
+
         let fastest = max(UInt64(1), metadata.adcr.fastestIntervalTicks)
-        for packet in packetRecords.prefix(maxPackets) {
+        for packet in packetsToDecode {
             if packet.payload.isEmpty { continue }
 
             var cursor = 0

@@ -83,14 +83,14 @@ extension TelemetryExtractionService {
 }
 
 private struct TelemetryDecodeLimits {
-    let maxSamples: Int
-    let maxPackets: Int
+    let maxSamples: Int?
+    let maxPackets: Int?
     let includeHighlightPlanningInputs: Bool
     let includeTimingDebugData: Bool
 
     nonisolated static let full = TelemetryDecodeLimits(
-        maxSamples: 2_000,
-        maxPackets: 2_500,
+        maxSamples: nil,
+        maxPackets: nil,
         includeHighlightPlanningInputs: true,
         includeTimingDebugData: true
     )

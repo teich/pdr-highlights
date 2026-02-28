@@ -76,4 +76,25 @@ struct OverlayRendererCoreTests {
         let rendered = OverlayRenderer.renderSampleAtSourceSeconds(1.0, from: [:])
         #expect(rendered == nil)
     }
+
+    @Test("Sample rendering clamps to first and last tick outside decoded bounds")
+    func renderSampleClampsToBounds() throws {
+        let samples: [Int: OverlayTelemetrySample] = [
+            10: OverlayTelemetrySample(speedMps: 7, throttle: 0.1, brake: 0, rpm: 1000, gear: 2, latG: 0, lonG: 0, steeringDeg: 0),
+            11: OverlayTelemetrySample(speedMps: 9, throttle: 0.2, brake: 0, rpm: 1100, gear: 3, latG: 0.1, lonG: -0.1, steeringDeg: 10),
+        ]
+        let bounds = OverlayRenderer.sampleBounds(for: samples)
+
+        let before = try #require(
+            OverlayRenderer.renderSampleAtSourceSeconds(-1.0, from: samples, sampleBounds: bounds)
+        )
+        let after = try #require(
+            OverlayRenderer.renderSampleAtSourceSeconds(99.0, from: samples, sampleBounds: bounds)
+        )
+
+        #expect(before.telemetry.speedMps == 7)
+        #expect(before.telemetry.gear == 2)
+        #expect(after.telemetry.speedMps == 9)
+        #expect(after.telemetry.gear == 3)
+    }
 }

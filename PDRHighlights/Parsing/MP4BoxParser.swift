@@ -55,7 +55,7 @@ extension BasicTelemetryExtractionService {
     nonisolated func extractPacketPreview(
         inTelemetryTrak trak: MP4BoxHeader,
         data: Data,
-        maxSamples: Int = 2000,
+        maxSamples: Int? = 2000,
         includePreviewLines: Bool = false
     ) throws -> PacketPreviewResult {
         let (stbl, stsz, stsc, _, stts) = try telemetrySampleTables(inTelemetryTrak: trak, data: data)
@@ -77,7 +77,14 @@ extension BasicTelemetryExtractionService {
         var packetRecords: [PacketRecord] = []
         var packetIndex = 0
 
-        for (sampleIndex, location) in sampleLocations.prefix(maxSamples).enumerated() {
+        let locationsToParse: ArraySlice<SampleLocation>
+        if let maxSamples {
+            locationsToParse = sampleLocations.prefix(maxSamples)
+        } else {
+            locationsToParse = sampleLocations[...]
+        }
+
+        for (sampleIndex, location) in locationsToParse.enumerated() {
             guard location.offset >= 0,
                   location.size > 0,
                   location.offset + location.size <= data.count
