@@ -17,6 +17,24 @@ A macOS app that reads embedded telemetry from motorsport video recordings (Aliv
 - macOS 15+
 - Xcode 26.2+
 
+## Releasing DMG to Cloudflare R2
+
+1. Copy `.env.example` to `.env` and fill in `R2_BUCKET` and `R2_PUBLIC_BASE_URL`.
+2. Build, sign, notarize, and publish:
+   - `./scripts/build-dmg.sh --publish`
+3. Ensure Cloudflare auth is available to Wrangler (`wrangler login` or API token env vars). The script uses global `wrangler` when present, otherwise `npx wrangler`.
+
+Publish mode uploads both immutable and stable download objects:
+
+- `releases/PDRHighlights-<marketingVersion>-<buildNumber>.dmg`
+- `releases/PDRHighlights-latest.dmg`
+- `releases/PDRHighlights-<marketingVersion>-<buildNumber>.sha256`
+- `releases/PDRHighlights-latest.sha256`
+
+Point the marketing site download button at the stable URL:
+
+- `<R2_PUBLIC_BASE_URL>/releases/PDRHighlights-latest.dmg`
+
 ## Project Structure
 
 ```
