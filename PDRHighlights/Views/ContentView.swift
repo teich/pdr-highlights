@@ -6,12 +6,12 @@ struct ContentView: View {
     @State private var tableSelection: Set<String> = []
     @State private var previewPlayer: AVPlayer?
     @State private var previewPathKey: String?
-    @State private var previewClipStopObserver: Any?
     @State private var previewProgressObserver: Any?
     @State private var previewProgressObserverPlayer: AVPlayer?
     @State private var previewTimeControlObservation: NSKeyValueObservation?
     @State private var previewCurrentSecond: Double?
     @State private var isPreviewPlaying = false
+    @State private var previewPlaybackController = PreviewClipPlaybackController()
     @State private var selectedHighlightSegmentIndex: Int?
     @State private var isExportModalPresented = false
     @State private var hoveredPathKey: String?
@@ -84,7 +84,7 @@ struct ContentView: View {
             }
         }
         .onDisappear {
-            clearPreviewClipStopObserver()
+            cancelPendingPreviewClipPlayback()
             clearPreviewPlaybackObservers()
             previewPlayer?.pause()
         }
@@ -168,7 +168,7 @@ struct ContentView: View {
 
     private func refreshPreviewPlayerIfNeeded() {
         guard let file = primarySelectedFile else {
-            clearPreviewClipStopObserver()
+            cancelPendingPreviewClipPlayback()
             clearPreviewPlaybackObservers()
             previewPathKey = nil
             previewPlayer?.pause()
@@ -184,7 +184,7 @@ struct ContentView: View {
         }
 
         previewPathKey = file.pathKey
-        clearPreviewClipStopObserver()
+        cancelPendingPreviewClipPlayback()
         clearPreviewPlaybackObservers()
         previewPlayer?.pause()
         previewPlayer = AVPlayer(url: file.url)
@@ -205,27 +205,8 @@ struct ContentView: View {
 
     private func playPreview(segment: PlannedSegment) {
         guard let previewPlayer else { return }
-        clearPreviewClipStopObserver()
-
-        let clipStart = Double(max(0, segment.startSecond))
-        let clipEnd = max(clipStart, Double(max(segment.endSecond, segment.startSecond)) + 1)
-        let startTime = CMTime(seconds: clipStart, preferredTimescale: 600)
-        let endTime = CMTime(seconds: clipEnd, preferredTimescale: 600)
-        previewCurrentSecond = clipStart
-
-        previewClipStopObserver = previewPlayer.addPeriodicTimeObserver(
-            forInterval: CMTime(seconds: 0.05, preferredTimescale: 600),
-            queue: .main
-        ) { [endTime] time in
-            guard time >= endTime else { return }
-            previewPlayer.pause()
-            previewPlayer.seek(to: endTime, toleranceBefore: .zero, toleranceAfter: .zero)
-            clearPreviewClipStopObserver()
-        }
-
-        previewPlayer.seek(to: startTime, toleranceBefore: .zero, toleranceAfter: .zero) { finished in
-            guard finished else { return }
-            previewPlayer.play()
+        previewPlaybackController.play(segment: segment, player: previewPlayer) { clipStart in
+            previewCurrentSecond = clipStart
         }
     }
 
@@ -273,13 +254,81 @@ struct ContentView: View {
         return max(0, second)
     }
 
-    private func clearPreviewClipStopObserver() {
-        guard let previewClipStopObserver, let previewPlayer else {
-            self.previewClipStopObserver = nil
-            return
+    private func cancelPendingPreviewClipPlayback() {
+        previewPlaybackController.cancel(player: previewPlayer)
+    }
+}
+
+@preconcurrency
+protocol PreviewPlaybackControlling: AnyObject {
+    func pause()
+    func play()
+    func seek(
+        to time: CMTime,
+        toleranceBefore: CMTime,
+        toleranceAfter: CMTime,
+        completionHandler: @escaping (Bool) -> Void
+    )
+    func addPeriodicTimeObserver(
+        forInterval interval: CMTime,
+        queue: DispatchQueue?,
+        using block: @escaping (CMTime) -> Void
+    ) -> Any
+    func removeTimeObserver(_ observer: Any)
+}
+
+extension AVPlayer: @preconcurrency PreviewPlaybackControlling {}
+
+@MainActor
+final class PreviewClipPlaybackController {
+    private var playbackGeneration = 0
+    private var stopObserver: Any?
+
+    func cancel(player: PreviewPlaybackControlling?) {
+        playbackGeneration += 1
+        clearStopObserver(player: player)
+    }
+
+    func play(
+        segment: PlannedSegment,
+        player: PreviewPlaybackControlling,
+        setCurrentSecond: (Double) -> Void
+    ) {
+        playbackGeneration += 1
+        let generation = playbackGeneration
+        clearStopObserver(player: player)
+        player.pause()
+
+        let clipStart = Double(max(0, segment.startSecond))
+        let clipEnd = max(clipStart, Double(max(segment.endSecond, segment.startSecond)) + 1)
+        let startTime = CMTime(seconds: clipStart, preferredTimescale: 600)
+        let endTime = CMTime(seconds: clipEnd, preferredTimescale: 600)
+        setCurrentSecond(clipStart)
+
+        player.seek(to: startTime, toleranceBefore: .zero, toleranceAfter: .zero) { [weak self, weak player] finished in
+            guard let self, let player, finished else { return }
+            guard generation == self.playbackGeneration else { return }
+
+            self.stopObserver = player.addPeriodicTimeObserver(
+                forInterval: CMTime(seconds: 0.05, preferredTimescale: 600),
+                queue: .main
+            ) { [weak self, weak player] time in
+                guard let self, let player else { return }
+                guard generation == self.playbackGeneration else { return }
+                guard time >= endTime else { return }
+                player.pause()
+                player.seek(to: endTime, toleranceBefore: .zero, toleranceAfter: .zero) { _ in }
+                self.clearStopObserver(player: player)
+            }
+
+            player.play()
         }
-        previewPlayer.removeTimeObserver(previewClipStopObserver)
-        self.previewClipStopObserver = nil
+    }
+
+    private func clearStopObserver(player: PreviewPlaybackControlling?) {
+        guard let stopObserver else { return }
+        player?.removeTimeObserver(stopObserver)
+        self.stopObserver = nil
     }
 }
 
