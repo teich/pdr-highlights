@@ -4,6 +4,23 @@ struct ExportProgressSheet: View {
     var viewModel: AppViewModel
     @Binding var isPresented: Bool
 
+    private var detailMessage: String? {
+        if viewModel.isProcessing {
+            return viewModel.statusMessage
+        }
+
+        if let completionMessage = viewModel.completionSummary?.message,
+           !completionMessage.isEmpty {
+            return completionMessage
+        }
+
+        if viewModel.progress >= 1, viewModel.statusMessage.contains("%") {
+            return nil
+        }
+
+        return viewModel.statusMessage
+    }
+
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
             Text(viewModel.isProcessing ? "Exporting" : (viewModel.completionSummary?.title ?? "Export"))
@@ -17,9 +34,11 @@ struct ExportProgressSheet: View {
 
             ProgressView(value: viewModel.progress)
                 .accessibilityValue(String(format: "%.0f percent", viewModel.progress * 100))
-            Text(viewModel.statusMessage)
-                .font(.subheadline)
-                .foregroundStyle(.secondary)
+            if let detailMessage {
+                Text(detailMessage)
+                    .font(.subheadline)
+                    .foregroundStyle(.secondary)
+            }
 
             HStack {
                 if !viewModel.isProcessing,
