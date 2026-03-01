@@ -137,6 +137,24 @@ struct ExportServiceUtilityTests {
         #expect(name == "highlights.reel.mp4")
     }
 
+    @Test("render in-flight limit never exceeds worker count")
+    func renderInFlightLimitCapsAtWorkerCount() {
+        let limit = ExportService.renderInFlightLimit(workerCount: 8, queueDepth: 16)
+        #expect(limit == 8)
+    }
+
+    @Test("render in-flight limit respects queue depth cap")
+    func renderInFlightLimitRespectsQueueDepth() {
+        let limit = ExportService.renderInFlightLimit(workerCount: 8, queueDepth: 3)
+        #expect(limit == 3)
+    }
+
+    @Test("render in-flight limit normalizes invalid values")
+    func renderInFlightLimitNormalizesInvalidValues() {
+        let limit = ExportService.renderInFlightLimit(workerCount: 0, queueDepth: 0)
+        #expect(limit == 1)
+    }
+
     private func makeTempDirectory() throws -> URL {
         let base = FileManager.default.temporaryDirectory
         let path = base.appendingPathComponent("PDRHighlightsTests-\(UUID().uuidString)", isDirectory: true)

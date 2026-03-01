@@ -373,7 +373,8 @@ struct ExportService {
                 kCVPixelBufferMetalCompatibilityKey as String: true,
             ]
         )
-        videoOutput.alwaysCopiesSampleData = false
+        // Frames are rendered on concurrent tasks, so each sample must own its backing data.
+        videoOutput.alwaysCopiesSampleData = true
         guard videoReader.canAdd(videoOutput) else {
             throw ExportError.exportFailed("Failed to configure video reader output")
         }
@@ -444,8 +445,11 @@ struct ExportService {
             colorSpace: CGColorSpaceCreateDeviceRGB()
         )
 
-        let workerCount = max(1, min(parallelConfig.workerCount, parallelConfig.queueDepth))
-        let workerContexts = (0..<workerCount).map { _ in
+        let renderInFlightLimit = Self.renderInFlightLimit(
+            workerCount: parallelConfig.workerCount,
+            queueDepth: parallelConfig.queueDepth
+        )
+        let workerContexts = (0..<renderInFlightLimit).map { _ in
             WorkerContextBox(context: CIContext(options: [.cacheIntermediates: false]))
         }
 
@@ -550,7 +554,7 @@ struct ExportService {
                         }
                         inFlight += 1
 
-                        while inFlight >= parallelConfig.queueDepth {
+                        while inFlight >= renderInFlightLimit {
                             guard let rendered = try await group.next() else { break }
                             inFlight -= 1
                             pending[rendered.index] = rendered
@@ -697,6 +701,12 @@ struct ExportService {
             return "\(prefix): \(error.localizedDescription)"
         }
         return prefix
+    }
+
+    nonisolated static func renderInFlightLimit(workerCount: Int, queueDepth: Int) -> Int {
+        let normalizedWorkers = max(1, workerCount)
+        let normalizedDepth = max(1, queueDepth)
+        return min(normalizedWorkers, normalizedDepth)
     }
 
     private nonisolated static func renderFrame(
