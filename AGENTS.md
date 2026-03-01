@@ -3,9 +3,9 @@
 This repository is a solo side project. Optimize for clarity, small safe changes, and quick iteration over process-heavy patterns.
 
 ## Project Layout
-- `/Users/oren/src/PDRHighlights/PDRHighlights`: App code.
-- `/Users/oren/src/PDRHighlights/PDRHighlights.xcodeproj`: Xcode project.
-- `/Users/oren/src/PDRHighlights/PDRHighlightsTests`: Swift Testing test suites.
+- `./PDRHighlights`: App code.
+- `./PDRHighlights.xcodeproj`: Xcode project.
+- `./PDRHighlightsTests`: Swift Testing test suites.
 
 ## Architecture Map
 - `ContentView.swift`: SwiftUI shell and UI wiring.
@@ -27,13 +27,13 @@ This repository is a solo side project. Optimize for clarity, small safe changes
 
 ## Canonical Commands
 - Build:
-  - `xcodebuild -project /Users/oren/src/PDRHighlights/PDRHighlights.xcodeproj -scheme PDRHighlights -configuration Debug -sdk macosx build`
+  - `xcodebuild -project PDRHighlights.xcodeproj -scheme PDRHighlights -configuration Debug -sdk macosx build`
 - Test:
-  - `xcodebuild -project /Users/oren/src/PDRHighlights/PDRHighlights.xcodeproj -scheme PDRHighlights -configuration Debug -sdk macosx -destination 'platform=macOS' test`
+  - `xcodebuild -project PDRHighlights.xcodeproj -scheme PDRHighlights -configuration Debug -sdk macosx -destination 'platform=macOS' test`
 - Quick file listing:
-  - `rg --files /Users/oren/src/PDRHighlights/PDRHighlights`
+  - `rg --files PDRHighlights`
 - Search code:
-  - `rg -n "<pattern>" /Users/oren/src/PDRHighlights/PDRHighlights`
+  - `rg -n "<pattern>" PDRHighlights`
 
 ## Working Conventions
 - Keep behavior changes explicit and localized.
@@ -50,6 +50,9 @@ This repository is a solo side project. Optimize for clarity, small safe changes
 - Prefer Swift Testing (`import Testing`) for new tests.
 - For bug reports, add a failing regression test first when feasible, then implement the fix.
 - Favor deterministic unit tests around pure merge/planning/export-selection logic over large media fixtures.
+- When tests touch `@MainActor` app types (for example `AppViewModel`/`TelemetrySessionProvider` paths), mark the suite or test `@MainActor` to avoid Swift 6 isolation warnings.
+- Do not use `NSLock.lock()/unlock()` from async contexts in tests; prefer actor-backed counters/state for async-safe synchronization.
+- For SwiftUI crash fixes driven by selection/fallback logic, extract a small pure helper and unit test it directly.
 
 ## Output/File Safety Rules
 - When exporting batches to a folder, output names must be unique within the run.
