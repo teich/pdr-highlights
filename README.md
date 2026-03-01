@@ -20,13 +20,16 @@ A macOS app that reads embedded telemetry from motorsport video recordings (Aliv
 ## Releasing DMG to Cloudflare R2
 
 1. Copy `.env.example` to `.env` and fill in `R2_BUCKET` and `R2_PUBLIC_BASE_URL`.
-2. Build, sign, notarize, and publish:
+2. Build, sign, notarize, and publish (default):
+   - `./scripts/build-dmg.sh`
    - `./scripts/build-dmg.sh --publish`
 3. Ensure Cloudflare auth is available to Wrangler (`wrangler login` or API token env vars). The script uses global `wrangler` when present, otherwise `npx wrangler`.
 4. Set `CLOUDFLARE_ACCOUNT_ID` in `.env` to avoid uploading to the wrong Cloudflare account context.
 5. To re-upload an existing DMG without rebuilding/notarizing:
    - `./scripts/build-dmg.sh --upload --dmg-path ./build/PDRHighlights-<version>.dmg`
    - If omitted, `--dmg-path` defaults to `./build/PDRHighlights-<marketingVersion>.dmg`.
+6. To build/sign/notarize without uploading:
+   - `./scripts/build-dmg.sh --build-only`
 
 Publish mode uploads both immutable and stable download objects:
 

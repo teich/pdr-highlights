@@ -3,6 +3,7 @@
 #
 # Usage:
 #   ./scripts/build-dmg.sh
+#   ./scripts/build-dmg.sh --build-only
 #   ./scripts/build-dmg.sh --publish
 #   ./scripts/build-dmg.sh --upload [--dmg-path ./build/PDRHighlights-1.2.3.dmg]
 #   ./scripts/build-dmg.sh --publish --env-file ./.env.release
@@ -38,21 +39,28 @@ NOTARY_PROFILE="PDRHighlights"
 
 PUBLISH=false
 UPLOAD_ONLY=false
+BUILD_ONLY=false
+RELEASE_MODE=""
 UPLOAD_DMG_PATH=""
 ENV_FILE="$PROJECT_DIR/.env"
 R2_PREFIX_DEFAULT="releases"
 WRANGLER_CMD=()
 WRANGLER_R2_FLAGS=(--remote)
+VERIFY_MAX_ATTEMPTS_DEFAULT=8
+VERIFY_RETRY_SECONDS_DEFAULT=2
+VERIFY_MAX_ATTEMPTS="$VERIFY_MAX_ATTEMPTS_DEFAULT"
+VERIFY_RETRY_SECONDS="$VERIFY_RETRY_SECONDS_DEFAULT"
 
 usage() {
   cat <<USAGE
 Usage:
-  ./scripts/build-dmg.sh [--publish] [--env-file <path>]
+  ./scripts/build-dmg.sh [--publish] [--build-only] [--env-file <path>]
   ./scripts/build-dmg.sh --upload [--dmg-path <path>] [--env-file <path>]
 
 Options:
-  --publish          Upload DMG and checksum files to Cloudflare R2.
-                    Builds/signs/notarizes first, then uploads.
+  --publish          Full release mode: build/sign/notarize, then upload to R2.
+                    (Default behavior.)
+  --build-only       Build/sign/notarize only. Skip all uploads.
   --upload           Upload an existing DMG to Cloudflare R2 only.
                     Skips build/sign/notarize.
   --dmg-path <path>  DMG path for --upload mode.
@@ -65,20 +73,28 @@ USAGE
 while [[ $# -gt 0 ]]; do
   case "$1" in
     --publish)
-      if [[ "$UPLOAD_ONLY" == "true" ]]; then
-        echo "--publish and --upload cannot be used together." >&2
+      if [[ -n "$RELEASE_MODE" && "$RELEASE_MODE" != "publish" ]]; then
+        echo "--publish cannot be combined with --$RELEASE_MODE." >&2
         usage
         exit 1
       fi
-      PUBLISH=true
+      RELEASE_MODE="publish"
+      ;;
+    --build-only)
+      if [[ -n "$RELEASE_MODE" && "$RELEASE_MODE" != "build-only" ]]; then
+        echo "--build-only cannot be combined with --$RELEASE_MODE." >&2
+        usage
+        exit 1
+      fi
+      RELEASE_MODE="build-only"
       ;;
     --upload)
-      if [[ "$PUBLISH" == "true" ]]; then
-        echo "--publish and --upload cannot be used together." >&2
+      if [[ -n "$RELEASE_MODE" && "$RELEASE_MODE" != "upload" ]]; then
+        echo "--upload cannot be combined with --$RELEASE_MODE." >&2
         usage
         exit 1
       fi
-      UPLOAD_ONLY=true
+      RELEASE_MODE="upload"
       ;;
     --dmg-path)
       shift
@@ -111,14 +127,27 @@ while [[ $# -gt 0 ]]; do
   shift
 done
 
+case "$RELEASE_MODE" in
+  "")
+    # Default mode: full build/notarize + upload
+    PUBLISH=true
+    ;;
+  publish)
+    PUBLISH=true
+    ;;
+  build-only)
+    BUILD_ONLY=true
+    ;;
+  upload)
+    UPLOAD_ONLY=true
+    PUBLISH=true
+    ;;
+esac
+
 if [[ -n "$UPLOAD_DMG_PATH" && "$UPLOAD_ONLY" != "true" ]]; then
   echo "--dmg-path can only be used with --upload." >&2
   usage
   exit 1
-fi
-
-if [[ "$UPLOAD_ONLY" == "true" ]]; then
-  PUBLISH=true
 fi
 
 # Read build identifiers from the project for naming/versioned upload keys.
@@ -183,11 +212,13 @@ publish_to_r2() {
   info "Uploading versioned DMG to R2: $versioned_object"
   "${WRANGLER_CMD[@]}" r2 object put "${WRANGLER_R2_FLAGS[@]}" "$R2_BUCKET/$versioned_object" --file "$DMG_PATH"
 
+  info "Uploading versioned checksum file to R2: $versioned_sha_object"
+  "${WRANGLER_CMD[@]}" r2 object put "${WRANGLER_R2_FLAGS[@]}" "$R2_BUCKET/$versioned_sha_object" --file "$versioned_sha_path" --content-type "text/plain; charset=utf-8"
+
   info "Updating latest DMG alias in R2: $latest_object"
   "${WRANGLER_CMD[@]}" r2 object put "${WRANGLER_R2_FLAGS[@]}" "$R2_BUCKET/$latest_object" --file "$DMG_PATH"
 
-  info "Uploading checksum files to R2"
-  "${WRANGLER_CMD[@]}" r2 object put "${WRANGLER_R2_FLAGS[@]}" "$R2_BUCKET/$versioned_sha_object" --file "$versioned_sha_path" --content-type "text/plain; charset=utf-8"
+  info "Uploading latest checksum file to R2: $latest_sha_object"
   "${WRANGLER_CMD[@]}" r2 object put "${WRANGLER_R2_FLAGS[@]}" "$R2_BUCKET/$latest_sha_object" --file "$latest_sha_path" --content-type "text/plain; charset=utf-8"
 
   echo ""
@@ -212,48 +243,74 @@ publish_to_r2() {
 verify_r2_object() {
   local object_key="$1"
   local expected_sha="${2:-}"
-  local tmp_path remote_sha
+  local tmp_path remote_sha reason attempt
+  attempt=1
 
-  tmp_path="$(mktemp "$BUILD_DIR/r2-verify.XXXXXX")"
+  while true; do
+    tmp_path="$(mktemp "$BUILD_DIR/r2-verify.XXXXXX")"
 
-  if ! "${WRANGLER_CMD[@]}" r2 object get "${WRANGLER_R2_FLAGS[@]}" "$R2_BUCKET/$object_key" --file "$tmp_path" >/dev/null 2>&1; then
-    rm -f "$tmp_path"
-    error "Upload verification failed: could not read back '$R2_BUCKET/$object_key' from R2."
-  fi
-
-  if [[ -n "$expected_sha" ]]; then
-    remote_sha=$(shasum -a 256 "$tmp_path" | awk '{print $1}')
-    if [[ "$remote_sha" != "$expected_sha" ]]; then
-      rm -f "$tmp_path"
-      error "Upload verification failed: checksum mismatch for '$R2_BUCKET/$object_key' (expected $expected_sha, got $remote_sha)."
+    if ! "${WRANGLER_CMD[@]}" r2 object get "${WRANGLER_R2_FLAGS[@]}" "$R2_BUCKET/$object_key" --file "$tmp_path" >/dev/null 2>&1; then
+      reason="could not read back object from R2"
+    else
+      if [[ -n "$expected_sha" ]]; then
+        remote_sha=$(shasum -a 256 "$tmp_path" | awk '{print $1}')
+        if [[ "$remote_sha" != "$expected_sha" ]]; then
+          reason="checksum mismatch (expected $expected_sha, got $remote_sha)"
+        else
+          rm -f "$tmp_path"
+          info "Verified in R2: $R2_BUCKET/$object_key"
+          return 0
+        fi
+      else
+        rm -f "$tmp_path"
+        info "Verified in R2: $R2_BUCKET/$object_key"
+        return 0
+      fi
     fi
-  fi
 
-  rm -f "$tmp_path"
-  info "Verified in R2: $R2_BUCKET/$object_key"
+    rm -f "$tmp_path"
+
+    if (( attempt >= VERIFY_MAX_ATTEMPTS )); then
+      error "Upload verification failed for '$R2_BUCKET/$object_key' after $VERIFY_MAX_ATTEMPTS attempts: $reason."
+    fi
+
+    info "Verification retry $attempt/$VERIFY_MAX_ATTEMPTS for '$R2_BUCKET/$object_key' in ${VERIFY_RETRY_SECONDS}s ($reason)."
+    attempt=$((attempt + 1))
+    sleep "$VERIFY_RETRY_SECONDS"
+  done
 }
 
 verify_r2_checksum_file() {
   local object_key="$1"
   local expected_content="$2"
-  local tmp_path
+  local tmp_path got reason attempt
+  attempt=1
 
-  tmp_path="$(mktemp "$BUILD_DIR/r2-verify-checksum.XXXXXX")"
+  while true; do
+    tmp_path="$(mktemp "$BUILD_DIR/r2-verify-checksum.XXXXXX")"
 
-  if ! "${WRANGLER_CMD[@]}" r2 object get "${WRANGLER_R2_FLAGS[@]}" "$R2_BUCKET/$object_key" --file "$tmp_path" >/dev/null 2>&1; then
+    if ! "${WRANGLER_CMD[@]}" r2 object get "${WRANGLER_R2_FLAGS[@]}" "$R2_BUCKET/$object_key" --file "$tmp_path" >/dev/null 2>&1; then
+      reason="could not read back checksum file from R2"
+    else
+      if grep -Fxq "$expected_content" "$tmp_path"; then
+        rm -f "$tmp_path"
+        info "Verified checksum file in R2: $R2_BUCKET/$object_key"
+        return 0
+      fi
+      got="$(cat "$tmp_path" 2>/dev/null || true)"
+      reason="checksum file content mismatch (got '$got')"
+    fi
+
     rm -f "$tmp_path"
-    error "Upload verification failed: could not read back checksum file '$R2_BUCKET/$object_key' from R2."
-  fi
 
-  if ! grep -Fxq "$expected_content" "$tmp_path"; then
-    local got
-    got="$(cat "$tmp_path" 2>/dev/null || true)"
-    rm -f "$tmp_path"
-    error "Upload verification failed: checksum file content mismatch for '$R2_BUCKET/$object_key'. Got: '$got'"
-  fi
+    if (( attempt >= VERIFY_MAX_ATTEMPTS )); then
+      error "Upload verification failed for checksum file '$R2_BUCKET/$object_key' after $VERIFY_MAX_ATTEMPTS attempts: $reason."
+    fi
 
-  rm -f "$tmp_path"
-  info "Verified checksum file in R2: $R2_BUCKET/$object_key"
+    info "Verification retry $attempt/$VERIFY_MAX_ATTEMPTS for checksum file '$R2_BUCKET/$object_key' in ${VERIFY_RETRY_SECONDS}s ($reason)."
+    attempt=$((attempt + 1))
+    sleep "$VERIFY_RETRY_SECONDS"
+  done
 }
 
 # ── Prerequisite Checks ──────────────────────────────────────────────
@@ -315,9 +372,17 @@ if [[ "$PUBLISH" == "true" ]]; then
   [[ -n "$R2_PREFIX" ]] \
     || error "R2_PREFIX resolved to empty. Set R2_PREFIX in $ENV_FILE or remove it to use default '$R2_PREFIX_DEFAULT'."
 
+  VERIFY_MAX_ATTEMPTS="${VERIFY_MAX_ATTEMPTS:-$VERIFY_MAX_ATTEMPTS_DEFAULT}"
+  VERIFY_RETRY_SECONDS="${VERIFY_RETRY_SECONDS:-$VERIFY_RETRY_SECONDS_DEFAULT}"
+  [[ "$VERIFY_MAX_ATTEMPTS" =~ ^[0-9]+$ && "$VERIFY_MAX_ATTEMPTS" -ge 1 ]] \
+    || error "VERIFY_MAX_ATTEMPTS must be a positive integer (got '$VERIFY_MAX_ATTEMPTS')."
+  [[ "$VERIFY_RETRY_SECONDS" =~ ^[0-9]+$ && "$VERIFY_RETRY_SECONDS" -ge 1 ]] \
+    || error "VERIFY_RETRY_SECONDS must be a positive integer (got '$VERIFY_RETRY_SECONDS')."
+
   info "Publish mode enabled (bucket: $R2_BUCKET, prefix: $R2_PREFIX)."
   info "Using Wrangler command: ${WRANGLER_CMD[*]}"
   info "Using Wrangler R2 flags: ${WRANGLER_R2_FLAGS[*]}"
+  info "Verification retries: attempts=$VERIFY_MAX_ATTEMPTS delay=${VERIFY_RETRY_SECONDS}s"
   if [[ -n "${CLOUDFLARE_ACCOUNT_ID:-}" ]]; then
     info "Using Cloudflare account ID from environment: $CLOUDFLARE_ACCOUNT_ID"
   else
@@ -418,14 +483,11 @@ if [[ "$PUBLISH" == "true" ]]; then
 
   checksum="$(shasum -a 256 "$DMG_PATH" | awk '{print $1}')"
   versioned_object="$R2_PREFIX/$VERSIONED_OBJECT_DMG_NAME"
-  latest_object="$R2_PREFIX/$LATEST_OBJECT_DMG_NAME"
   versioned_sha_object="$R2_PREFIX/$VERSIONED_OBJECT_SHA_NAME"
-  latest_sha_object="$R2_PREFIX/$LATEST_OBJECT_SHA_NAME"
 
   verify_r2_object "$versioned_object" "$checksum"
-  verify_r2_object "$latest_object" "$checksum"
   verify_r2_checksum_file "$versioned_sha_object" "$checksum  $VERSIONED_OBJECT_DMG_NAME"
-  verify_r2_checksum_file "$latest_sha_object" "$checksum  $LATEST_OBJECT_DMG_NAME"
+  info "Skipping strict verification for latest aliases (eventual consistency expected)."
 fi
 
 # ── Done ──────────────────────────────────────────────────────────────
