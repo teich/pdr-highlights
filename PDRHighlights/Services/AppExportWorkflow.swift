@@ -170,7 +170,7 @@ final class AppExportWorkflow {
                 try Task.checkCancellation()
                 let sequence = index + 1
                 hooks.setActiveFileName(input.lastPathComponent)
-                hooks.setStatusMessage("Analyzing \(input.lastPathComponent) (\(sequence)/\(inputs.count))")
+                hooks.setStatusMessage("Preparing \(input.lastPathComponent) (\(sequence)/\(inputs.count))")
                 let scanProgress = Double(index) / Double(max(1, inputs.count))
                 hooks.setProgress(0.05 + (scanProgress * 0.35))
 

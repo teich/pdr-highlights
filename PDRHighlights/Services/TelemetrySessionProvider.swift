@@ -19,27 +19,65 @@ protocol TelemetrySessionProviding: Sendable {
     func renderPreviewLines(for segments: [PlannedSegment]) -> [String]
 }
 
+private actor TelemetrySessionCache {
+    private var sessionsByKey: [String: TelemetrySession] = [:]
+    private var insertionOrder: [String] = []
+    private let maxEntries: Int
+
+    init(maxEntries: Int = 24) {
+        self.maxEntries = max(1, maxEntries)
+    }
+
+    func session(for key: String) -> TelemetrySession? {
+        sessionsByKey[key]
+    }
+
+    func store(_ session: TelemetrySession, for key: String) {
+        if sessionsByKey[key] == nil {
+            insertionOrder.append(key)
+        }
+        sessionsByKey[key] = session
+        enforceLimitIfNeeded()
+    }
+
+    private func enforceLimitIfNeeded() {
+        while sessionsByKey.count > maxEntries, !insertionOrder.isEmpty {
+            let oldestKey = insertionOrder.removeFirst()
+            sessionsByKey[oldestKey] = nil
+        }
+    }
+}
+
 struct TelemetrySessionProvider: TelemetrySessionProviding {
     private let telemetryExtractor: TelemetryExtractionService
+    private let cache: TelemetrySessionCache
 
     init(telemetryExtractor: TelemetryExtractionService) {
         self.telemetryExtractor = telemetryExtractor
+        self.cache = TelemetrySessionCache()
     }
 
     func extractTelemetry(
         from input: URL,
         filterMode: HighlightFilterMode
     ) async throws -> TelemetrySession {
+        let cacheKey = makeCacheKey(for: input, filterMode: filterMode)
+        if let cached = await cache.session(for: cacheKey) {
+            return cached
+        }
+
         let extractor = telemetryExtractor
         let extractionTask = Task.detached(priority: .utility) {
             try Task.checkCancellation()
             return try await extractor.extract(from: input, filterMode: filterMode)
         }
-        return try await withTaskCancellationHandler {
+        let session = try await withTaskCancellationHandler {
             try await extractionTask.value
         } onCancel: {
             extractionTask.cancel()
         }
+        await cache.store(session, for: cacheKey)
+        return session
     }
 
     func extractTelemetryForFilterWithTiering(
@@ -52,7 +90,16 @@ struct TelemetrySessionProvider: TelemetrySessionProviding {
             let tiers = Dictionary(uniqueKeysWithValues: session.highlightSegments.map { ($0.key, HighlightTier.best) })
             return (session: session, tierBySegmentKey: tiers)
         case .maybeInteresting:
+            let maybeKey = makeCacheKey(for: input, filterMode: .maybeInteresting)
+            let bestKey = makeCacheKey(for: input, filterMode: .onlyBest)
+            if let maybeSession = await cache.session(for: maybeKey),
+               let bestSession = await cache.session(for: bestKey) {
+                return mergeMaybeInterestingSession(maybeSession: maybeSession, bestSession: bestSession)
+            }
+
             let pair = try await extractMaybeAndBest(from: input)
+            await cache.store(pair.maybe, for: maybeKey)
+            await cache.store(pair.best, for: bestKey)
             return mergeMaybeInterestingSession(maybeSession: pair.maybe, bestSession: pair.best)
         }
     }
@@ -131,6 +178,17 @@ struct TelemetrySessionProvider: TelemetrySessionProviding {
         } onCancel: {
             extractionTask.cancel()
         }
+    }
+
+    private func makeCacheKey(
+        for input: URL,
+        filterMode: HighlightFilterMode
+    ) -> String {
+        let standardizedURL = input.standardizedFileURL
+        let values = try? standardizedURL.resourceValues(forKeys: [.fileSizeKey, .contentModificationDateKey])
+        let fileSizePart = values?.fileSize.map(String.init) ?? "unknown-size"
+        let mtimePart = values?.contentModificationDate?.timeIntervalSince1970.description ?? "unknown-mtime"
+        return [standardizedURL.path, filterMode.rawValue, fileSizePart, mtimePart].joined(separator: "|")
     }
 
     private func makeNonOverlappingSegments(
