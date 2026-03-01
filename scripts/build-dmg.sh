@@ -39,7 +39,6 @@ NOTARY_PROFILE="PDRHighlights"
 
 PUBLISH=false
 UPLOAD_ONLY=false
-BUILD_ONLY=false
 RELEASE_MODE=""
 UPLOAD_DMG_PATH=""
 ENV_FILE="$PROJECT_DIR/.env"
@@ -50,6 +49,10 @@ VERIFY_MAX_ATTEMPTS_DEFAULT=8
 VERIFY_RETRY_SECONDS_DEFAULT=2
 VERIFY_MAX_ATTEMPTS="$VERIFY_MAX_ATTEMPTS_DEFAULT"
 VERIFY_RETRY_SECONDS="$VERIFY_RETRY_SECONDS_DEFAULT"
+
+# ── Helpers ───────────────────────────────────────────────────────────
+info()  { printf '\033[1;34m==>\033[0m %s\n' "$*"; }
+error() { printf '\033[1;31mERROR:\033[0m %s\n' "$*" >&2; exit 1; }
 
 usage() {
   cat <<USAGE
@@ -136,7 +139,7 @@ case "$RELEASE_MODE" in
     PUBLISH=true
     ;;
   build-only)
-    BUILD_ONLY=true
+    :
     ;;
   upload)
     UPLOAD_ONLY=true
@@ -150,19 +153,22 @@ if [[ -n "$UPLOAD_DMG_PATH" && "$UPLOAD_ONLY" != "true" ]]; then
   exit 1
 fi
 
-# Read build identifiers from the project for naming/versioned upload keys.
+# Read marketing version from the project for naming.
 BUILD_SETTINGS=$(xcodebuild -project "$PROJECT" -scheme "$SCHEME" \
   -configuration "$CONFIGURATION" -showBuildSettings 2>/dev/null)
 VERSION=$(echo "$BUILD_SETTINGS" | grep 'MARKETING_VERSION' | head -1 | awk '{print $NF}')
 VERSION="${VERSION:-unknown}"
-BUILD_NUMBER=$(echo "$BUILD_SETTINGS" | grep 'CURRENT_PROJECT_VERSION' | head -1 | awk '{print $NF}')
-BUILD_NUMBER="${BUILD_NUMBER:-}"
 
-if [[ -n "$BUILD_NUMBER" ]]; then
-  RELEASE_TAG="${VERSION}-${BUILD_NUMBER}"
-else
-  RELEASE_TAG="$VERSION"
+# Standard build number is git commit count (never CURRENT_PROJECT_VERSION).
+if ! GIT_ROOT=$(/usr/bin/git -C "$PROJECT_DIR" rev-parse --show-toplevel 2>/dev/null); then
+  error "Git repository not found; unable to compute build number from commit count."
 fi
+
+BUILD_NUMBER=$(/usr/bin/git -C "$GIT_ROOT" rev-list --count HEAD 2>/dev/null || true)
+[[ "$BUILD_NUMBER" =~ ^[0-9]+$ ]] \
+  || error "Unable to compute git commit count for build number."
+
+RELEASE_TAG="${VERSION}-${BUILD_NUMBER}"
 
 DMG_NAME="${APP_NAME}-${VERSION}.dmg"
 DMG_PATH="$BUILD_DIR/$DMG_NAME"
@@ -174,21 +180,6 @@ VERSIONED_OBJECT_DMG_NAME="${APP_NAME}-${RELEASE_TAG}.dmg"
 VERSIONED_OBJECT_SHA_NAME="${APP_NAME}-${RELEASE_TAG}.sha256"
 LATEST_OBJECT_DMG_NAME="${APP_NAME}-latest.dmg"
 LATEST_OBJECT_SHA_NAME="${APP_NAME}-latest.sha256"
-
-if [[ "$UPLOAD_ONLY" == "true" ]]; then
-  VERSIONED_OBJECT_DMG_NAME="$(basename "$DMG_PATH")"
-  if [[ "$VERSIONED_OBJECT_DMG_NAME" == *.dmg ]]; then
-    VERSIONED_OBJECT_SHA_NAME="${VERSIONED_OBJECT_DMG_NAME%.dmg}.sha256"
-    RELEASE_TAG="${VERSIONED_OBJECT_DMG_NAME%.dmg}"
-  else
-    VERSIONED_OBJECT_SHA_NAME="${VERSIONED_OBJECT_DMG_NAME}.sha256"
-    RELEASE_TAG="$VERSIONED_OBJECT_DMG_NAME"
-  fi
-fi
-
-# ── Helpers ───────────────────────────────────────────────────────────
-info()  { printf '\033[1;34m==>\033[0m %s\n' "$*"; }
-error() { printf '\033[1;31mERROR:\033[0m %s\n' "$*" >&2; exit 1; }
 
 publish_to_r2() {
   local checksum versioned_object latest_object versioned_sha_object latest_sha_object
@@ -350,8 +341,8 @@ fi
 if [[ "$PUBLISH" == "true" ]]; then
   [[ -f "$ENV_FILE" ]] || error "Publish mode requested, but env file not found: $ENV_FILE"
 
-  # shellcheck disable=SC1090
   set -a
+  # shellcheck disable=SC1090
   source "$ENV_FILE"
   set +a
 
