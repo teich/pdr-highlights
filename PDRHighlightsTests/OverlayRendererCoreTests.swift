@@ -97,4 +97,31 @@ struct OverlayRendererCoreTests {
         #expect(after.telemetry.speedMps == 9)
         #expect(after.telemetry.gear == 3)
     }
+
+    @Test("Sample history does not duplicate current point on decisecond boundaries")
+    func sampleHistoryDoesNotDuplicateCurrentBoundaryPoint() throws {
+        let samples: [Int: OverlayTelemetrySample] = [
+            0: OverlayTelemetrySample(speedMps: 0, throttle: 0, brake: 0, rpm: 0, gear: 1, latG: 0.25, lonG: -0.30, steeringDeg: 0),
+            1: OverlayTelemetrySample(speedMps: 1, throttle: 0, brake: 0, rpm: 0, gear: 1, latG: 0.40, lonG: -0.45, steeringDeg: 0),
+        ]
+
+        let rendered = try #require(OverlayRenderer.renderSampleAtSourceSeconds(0.0, from: samples))
+        #expect(rendered.gHistory.count == 1)
+        let point = try #require(rendered.gHistory.first)
+        #expect(abs(point.latG - 0.25) < 0.000_001)
+        #expect(abs(point.lonG - (-0.30)) < 0.000_001)
+    }
+
+    @Test("Layout scale follows frame size and uses a minimum floor")
+    func layoutScaleFollowsExtent() {
+        let fullHD = OverlayRenderer.layoutScale(for: CGRect(x: 0, y: 0, width: 1920, height: 1080))
+        let hd = OverlayRenderer.layoutScale(for: CGRect(x: 0, y: 0, width: 1280, height: 720))
+        let sdWide = OverlayRenderer.layoutScale(for: CGRect(x: 0, y: 0, width: 854, height: 480))
+        let verySmall = OverlayRenderer.layoutScale(for: CGRect(x: 0, y: 0, width: 320, height: 180))
+
+        #expect(abs(fullHD - 1.0) < 0.000_001)
+        #expect(abs(hd - (2.0 / 3.0)) < 0.000_001)
+        #expect(abs(sdWide - (480.0 / 1080.0)) < 0.000_001)
+        #expect(abs(verySmall - 0.4) < 0.000_001)
+    }
 }

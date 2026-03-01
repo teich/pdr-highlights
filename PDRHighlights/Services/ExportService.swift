@@ -721,7 +721,20 @@ struct ExportService {
 
         let presentationTime = CMSampleBufferGetPresentationTimeStamp(sampleBuffer)
         let sourceImage = CIImage(cvPixelBuffer: sourceBuffer)
+        let normalizedSourceImage = sourceImage.transformed(
+            by: CGAffineTransform(
+                translationX: -sourceImage.extent.origin.x,
+                y: -sourceImage.extent.origin.y
+            )
+        )
+        let overlayExtent = CGRect(origin: .zero, size: normalizedSourceImage.extent.size)
         let outputSeconds = max(0, presentationTime.seconds)
+        let cachedStaticHUD: CIImage? = {
+            let hudExtent = sharedState.staticHUD.extent
+            let sizeMatches = abs(hudExtent.width - overlayExtent.width) < 0.5
+                && abs(hudExtent.height - overlayExtent.height) < 0.5
+            return sizeMatches ? sharedState.staticHUD : nil
+        }()
 
         let outputImage: CIImage
         if let mapped = OverlayRenderer.mapSourceSeconds(
@@ -755,16 +768,16 @@ struct ExportService {
 
             if let hud = OverlayRenderer.renderOverlayImage(
                 sample: sample,
-                extent: sourceImage.extent,
+                extent: overlayExtent,
                 debugInfo: debugInfo,
-                staticHUD: sharedState.staticHUD
+                staticHUD: cachedStaticHUD
             ) {
-                outputImage = hud.composited(over: sourceImage)
+                outputImage = hud.composited(over: normalizedSourceImage)
             } else {
-                outputImage = sourceImage
+                outputImage = normalizedSourceImage
             }
         } else {
-            outputImage = sourceImage
+            outputImage = normalizedSourceImage
         }
 
         let renderBuffer = try Self.createPixelBuffer(
@@ -775,7 +788,7 @@ struct ExportService {
         context.render(
             outputImage,
             to: renderBuffer,
-            bounds: sourceImage.extent,
+            bounds: overlayExtent,
             colorSpace: sharedState.colorSpace
         )
 
