@@ -109,10 +109,11 @@ struct ContentView: View {
     // MARK: - Computed State
 
     private var primarySelectedFile: DroppedFileItem? {
-        if let selected = viewModel.droppedFiles.first(where: { tableSelection.contains($0.pathKey) }) {
-            return selected
-        }
-        return viewModel.droppedFiles.first(where: { viewModel.selectedFilePathKeys.contains($0.pathKey) })
+        resolvePrimarySelectedFile(
+            droppedFiles: viewModel.droppedFiles,
+            tableSelection: tableSelection,
+            selectedFilePathKeys: viewModel.selectedFilePathKeys
+        )
     }
 
     private var timelineBars: [TimelineBar] {
@@ -280,6 +281,17 @@ struct ContentView: View {
         previewPlayer.removeTimeObserver(previewClipStopObserver)
         self.previewClipStopObserver = nil
     }
+}
+
+func resolvePrimarySelectedFile(
+    droppedFiles: [DroppedFileItem],
+    tableSelection: Set<String>,
+    selectedFilePathKeys: Set<String>
+) -> DroppedFileItem? {
+    if let selected = droppedFiles.first(where: { tableSelection.contains($0.pathKey) }) {
+        return selected
+    }
+    return droppedFiles.first(where: { selectedFilePathKeys.contains($0.pathKey) })
 }
 
 struct ContentView_Previews: PreviewProvider {

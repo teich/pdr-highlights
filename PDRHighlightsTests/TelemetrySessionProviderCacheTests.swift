@@ -2,6 +2,7 @@ import Foundation
 import Testing
 @testable import PDRHighlights
 
+@MainActor
 @Suite("Telemetry Session Provider Cache")
 struct TelemetrySessionProviderCacheTests {
     @Test("OnlyBest extraction is reused across repeated requests")
@@ -13,7 +14,7 @@ struct TelemetrySessionProviderCacheTests {
         _ = try await provider.extractTelemetryForFilterWithTiering(from: input, filterMode: .onlyBest)
         _ = try await provider.extractTelemetry(from: input, filterMode: .onlyBest)
 
-        let counts = extractor.snapshotCounts()
+        let counts = await extractor.snapshotCounts()
         #expect(counts.single == 1)
         #expect(counts.pair == 0)
     }
@@ -28,7 +29,7 @@ struct TelemetrySessionProviderCacheTests {
         let second = try await provider.extractTelemetryForFilterWithTiering(from: input, filterMode: .maybeInteresting)
         _ = try await provider.extractTelemetry(from: input, filterMode: .onlyBest)
 
-        let counts = extractor.snapshotCounts()
+        let counts = await extractor.snapshotCounts()
         #expect(first.session.highlightSegments.count == 2)
         #expect(second.session.highlightSegments.count == 2)
         #expect(counts.pair == 1)
@@ -37,21 +38,15 @@ struct TelemetrySessionProviderCacheTests {
 }
 
 private final class TelemetrySessionProviderCacheTelemetryStub: @unchecked Sendable, TelemetryExtractionService {
-    private let lock = NSLock()
-    private var singleExtractCount = 0
-    private var pairExtractCount = 0
+    private let counts = CounterState()
 
     func extract(from inputURL: URL, filterMode: HighlightFilterMode) async throws -> TelemetrySession {
-        lock.lock()
-        singleExtractCount += 1
-        lock.unlock()
+        await counts.recordSingleExtraction()
         return session(inputURL: inputURL, segments: [bestSegment(score: 2.0)])
     }
 
     func extractMaybeAndBest(from inputURL: URL) async throws -> (maybe: TelemetrySession, best: TelemetrySession) {
-        lock.lock()
-        pairExtractCount += 1
-        lock.unlock()
+        await counts.recordPairExtraction()
 
         let maybeSession = session(
             inputURL: inputURL,
@@ -76,11 +71,8 @@ private final class TelemetrySessionProviderCacheTelemetryStub: @unchecked Senda
         )
     }
 
-    func snapshotCounts() -> (single: Int, pair: Int) {
-        lock.lock()
-        let snapshot = (single: singleExtractCount, pair: pairExtractCount)
-        lock.unlock()
-        return snapshot
+    func snapshotCounts() async -> (single: Int, pair: Int) {
+        await counts.snapshot()
     }
 
     private func session(inputURL: URL, segments: [PlannedSegment]) -> TelemetrySession {
@@ -124,5 +116,22 @@ private final class TelemetrySessionProviderCacheTelemetryStub: @unchecked Senda
             averageScore: score / 3,
             peakScore: score
         )
+    }
+}
+
+private actor CounterState {
+    private var singleExtractCount = 0
+    private var pairExtractCount = 0
+
+    func recordSingleExtraction() {
+        singleExtractCount += 1
+    }
+
+    func recordPairExtraction() {
+        pairExtractCount += 1
+    }
+
+    func snapshot() -> (single: Int, pair: Int) {
+        (singleExtractCount, pairExtractCount)
     }
 }

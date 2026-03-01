@@ -223,7 +223,7 @@ final class AppExportWorkflow {
                     let bounded = min(1, max(0, pct))
                     Task { @MainActor in
                         hooks.setProgress(0.45 + (bounded * 0.55))
-                        hooks.setStatusMessage(String(format: "Building highlights reel %.0f%%", bounded * 100))
+                        hooks.setStatusMessage(String(format: "Exporting highlights reel %.0f%%", bounded * 100))
                     }
                 }
             )
