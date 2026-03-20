@@ -642,27 +642,3 @@ in the Channel Tag Reference above. Legacy aliases include:
 | `com.cosworth.track.type.autocross` | Autocross |
 | `com.cosworth.track.type.rally` | Rally |
 | `com.cosworth.track.type.dragrace` | Drag race |
-
----
-
-## Appendix C: Source Code Reference
-
-This specification was derived from the decompiled `AliveDrive.Tags.dll` (tag definitions)
-and `AliveDrive.Mp4.dll` (binary parsing) assemblies of the AliveDrive Apex desktop
-application, version 10.1.0.3 (informational version 3.3.1), by Cosworth Electronics Ltd.
-
-Key source files:
-- `RecordingFourCCs.cs` — Box FourCC constants
-- `NumericDataType.cs` — Raw data type enum
-- `MP4PropertyType.cs` — Outing property type FourCCs
-- `ChannelRatesBoxReader.cs` — `adcr` binary format
-- `ChannelPropertiesReader.cs` — `adcp` binary format
-- `CalibrationDefinitionReader.cs` — Calibration parsing
-- `NumericCalibrationDefinitionReader.cs` — Gain/offset/min/max
-- `DictionaryBoxReaderBase.cs` — `adud` and `adeg` binary format
-- `BoxOutingPropertiesReader.cs` — `adop` property iteration
-- `AliveDriveVersionInformationBoxReader.cs` — `advi` binary format
-- `NumberValueReader.cs` — Raw value reading by NumericDataType
-- `RateTableReader.cs` / `RateDefinitionReader.cs` / `ChannelDefinitionReader.cs` — Rate structure
-- `AliveDriveContainerBoxReader.cs` — Top-level `adco` parsing
-- `ChannelTags.cs` — All 144+ channel tag definitions
