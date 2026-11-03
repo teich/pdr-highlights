@@ -1,6 +1,7 @@
 import AppKit
 import PDRCore
 import SwiftUI
+import UniformTypeIdentifiers
 
 struct SidebarView: View {
     var viewModel: AppViewModel
@@ -76,6 +77,18 @@ struct SidebarView: View {
             .padding(12)
         }
         .navigationSplitViewColumnWidth(min: 300, ideal: 340)
+        .fileImporter(
+            isPresented: Binding(
+                get: { viewModel.isAddFilesDialogPresented },
+                set: { viewModel.isAddFilesDialogPresented = $0 }
+            ),
+            allowedContentTypes: [.mpeg4Movie, .folder],
+            allowsMultipleSelection: true
+        ) { result in
+            viewModel.handleAddFilesDialogResult(result)
+        }
+        .fileDialogMessage("Choose MP4 files or folders containing them")
+        .fileDialogConfirmationLabel("Add")
         .dropDestination(for: URL.self, action: { dropped, _ in
             guard !viewModel.isBetaExpired else { return false }
             viewModel.addDroppedURLs(dropped)

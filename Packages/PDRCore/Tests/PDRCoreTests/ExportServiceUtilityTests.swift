@@ -4,79 +4,19 @@ import Testing
 
 @Suite("Export Service Utilities")
 struct ExportServiceUtilityTests {
-    @Test("buildOutputURL records explicit single-file paths for multi-input exports")
-    func buildOutputURLRecordsSingleFilePathForBatch() throws {
-        let service = OutputPathService()
-        let input = URL(fileURLWithPath: "/tmp/clip.mp4")
-        let output = URL(fileURLWithPath: "/tmp/out.mp4")
-        var used: Set<String> = []
-
-        let built = service.outputURL(
-            for: input,
-            mode: .full,
-            outputTarget: .singleFile(output),
-            usedOutputPaths: &used
-        )
-
-        #expect(built == output)
-        #expect(used.contains(output.standardizedFileURL.path))
-    }
-
-    @Test("buildOutputURL in folder mode delegates to unique output naming")
-    func buildOutputURLUsesUniqueFolderName() throws {
+    @Test("Highlights reel naming never reuses an existing file")
+    func highlightsReelURLSkipsExistingFile() throws {
         let service = OutputPathService()
         let folder = try makeTempDirectory()
         defer { try? FileManager.default.removeItem(at: folder) }
+        let input = URL(fileURLWithPath: "/tmp/lap.mp4")
+        let existing = folder.appendingPathComponent("lap.highlights.mp4")
+        FileManager.default.createFile(atPath: existing.path, contents: Data([1, 2, 3]))
 
-        let input = folder.appendingPathComponent("session.mp4")
-        let existing = folder.appendingPathComponent("session.full.overlay.mp4")
-        FileManager.default.createFile(atPath: existing.path, contents: Data())
+        let url = service.uniqueHighlightsReelURL(for: [input], in: folder)
 
-        var used: Set<String> = []
-        let built = service.outputURL(
-            for: input,
-            mode: .full,
-            outputTarget: .folder(folder),
-            usedOutputPaths: &used
-        )
-
-        #expect(built.lastPathComponent == "session.full.overlay-2.mp4")
-        #expect(used.contains(built.standardizedFileURL.path))
-    }
-
-    @Test("buildHighlightsReelOutputURL rejects folder targets")
-    func buildHighlightsReelOutputURLRejectsFolderTarget() {
-        let service = OutputPathService()
-        let folder = URL(fileURLWithPath: "/tmp")
-
-        do {
-            _ = try service.highlightsReelOutputURL(from: .folder(folder))
-            Issue.record("Expected unsupported output type error")
-        } catch let error as ExportError {
-            guard case .unsupportedOutputType = error else {
-                Issue.record("Expected .unsupportedOutputType, got \(error)")
-                return
-            }
-        } catch {
-            Issue.record("Unexpected error: \(error)")
-        }
-    }
-
-    @Test("buildHighlightsReelOutputURL preserves existing file until export succeeds")
-    func buildHighlightsReelOutputURLPreservesExistingFile() throws {
-        let service = OutputPathService()
-        let folder = try makeTempDirectory()
-        defer { try? FileManager.default.removeItem(at: folder) }
-
-        let output = folder.appendingPathComponent("reel.mp4")
-        let existingData = Data([1, 2, 3])
-        FileManager.default.createFile(atPath: output.path, contents: existingData)
-        #expect(FileManager.default.fileExists(atPath: output.path))
-
-        _ = try service.highlightsReelOutputURL(from: .singleFile(output))
-        #expect(FileManager.default.fileExists(atPath: output.path))
-        let currentData = try Data(contentsOf: output)
-        #expect(currentData == existingData)
+        #expect(url.lastPathComponent == "lap.highlights-2.mp4")
+        #expect(try Data(contentsOf: existing) == Data([1, 2, 3]))
     }
 
     @Test("finalizeExportedFile replaces existing destination and removes temp file")
@@ -117,14 +57,14 @@ struct ExportServiceUtilityTests {
     @Test("default highlights reel name uses single-input stem")
     func defaultHighlightsNameSingleInput() {
         let service = OutputPathService()
-        let name = service.defaultHighlightsReelOutputName(for: [URL(fileURLWithPath: "/tmp/lap.mp4")])
+        let name = service.highlightsReelOutputName(for: [URL(fileURLWithPath: "/tmp/lap.mp4")])
         #expect(name == "lap.highlights.mp4")
     }
 
     @Test("default highlights reel name uses generic value for multiple inputs")
     func defaultHighlightsNameMultipleInputs() {
         let service = OutputPathService()
-        let name = service.defaultHighlightsReelOutputName(
+        let name = service.highlightsReelOutputName(
             for: [
                 URL(fileURLWithPath: "/tmp/lap1.mp4"),
                 URL(fileURLWithPath: "/tmp/lap2.mp4"),

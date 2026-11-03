@@ -29,6 +29,9 @@ final class AppViewModel {
     var isCompletionAlertPresented = false
     private(set) var rejectedFileSummaries: [String] = []
     var isRejectionAlertPresented = false
+    /// Drive the SwiftUI file dialogs (`.fileImporter`) attached in the views.
+    var isAddFilesDialogPresented = false
+    var isExportFolderDialogPresented = false
     var overlayTimeOffsetMilliseconds: Double = 650 {
         didSet {
             UserDefaults.standard.set(overlayTimeOffsetMilliseconds, forKey: PreferencesKey.overlayTimeOffsetMilliseconds)
@@ -43,15 +46,15 @@ final class AppViewModel {
     @ObservationIgnored private let analyzer: any TelemetryAnalyzing
     @ObservationIgnored private let analysisLimiter = ConcurrencyLimiter(limit: AppViewModel.maxConcurrentAnalyses)
     @ObservationIgnored private let exportWorkflow: ExportWorkflow
-    @ObservationIgnored private let filePanelService: any FilePanelServicing
     @ObservationIgnored private let fileDiscoveryService = MP4DiscoveryService()
-    @ObservationIgnored private let outputPathService = OutputPathService()
     @ObservationIgnored private let thumbnailService = ThumbnailService()
     @ObservationIgnored private let betaExpirationStatus: BetaExpirationStatus
     /// The token identifies the current analysis run so a superseded run can never write its result.
     @ObservationIgnored private var analysisTasks: [FileItem.ID: (token: UUID, task: Task<Void, Never>)] = [:]
     @ObservationIgnored private var thumbnailTasks: [FileItem.ID: Task<Void, Never>] = [:]
     @ObservationIgnored private var processingTask: Task<Void, Never>?
+    /// URLs from the file dialog are security-scoped; keep access open while their files are in the list.
+    @ObservationIgnored private var securityScopedURLs: [URL] = []
 
     @ObservationIgnored private static let durationFormatter: DateComponentsFormatter = {
         let formatter = DateComponentsFormatter()
@@ -70,12 +73,10 @@ final class AppViewModel {
     init(
         analyzer: any TelemetryAnalyzing = TelemetryAnalyzer(),
         exportService: any ExportServicing = ExportService(),
-        filePanelService: any FilePanelServicing = FilePanelService(),
         betaExpirationStatus: BetaExpirationStatus = .unrestricted
     ) {
         self.analyzer = analyzer
         self.exportWorkflow = ExportWorkflow(exporter: exportService)
-        self.filePanelService = filePanelService
         self.betaExpirationStatus = betaExpirationStatus
         self.overlayTimeOffsetMilliseconds = UserDefaults.standard.object(forKey: PreferencesKey.overlayTimeOffsetMilliseconds) as? Double ?? 650
         self.isOverlayTimingDebugHUDEnabled = UserDefaults.standard.object(forKey: PreferencesKey.overlayTimingDebugHUDEnabled) as? Bool ?? false
@@ -225,7 +226,14 @@ final class AppViewModel {
 
     func chooseAndAddFiles() {
         guard !enforceBetaExpirationIfNeeded() else { return }
-        guard let urls = filePanelService.chooseFilesToAdd() else { return }
+        isAddFilesDialogPresented = true
+    }
+
+    func handleAddFilesDialogResult(_ result: Result<[URL], Error>) {
+        guard case let .success(urls) = result, !urls.isEmpty else { return }
+        for url in urls where url.startAccessingSecurityScopedResource() {
+            securityScopedURLs.append(url)
+        }
         addDroppedURLs(urls)
     }
 
@@ -258,6 +266,10 @@ final class AppViewModel {
             files.removeAll()
         }
         sidebarSelection = []
+        for url in securityScopedURLs {
+            url.stopAccessingSecurityScopedResource()
+        }
+        securityScopedURLs = []
         progress = 0
         activeFileName = nil
         completionSummary = nil
@@ -427,28 +439,38 @@ final class AppViewModel {
 
     // MARK: - Export
 
+    /// Starts an export by asking for the destination folder; the dialog result continues in `startExport(to:)`.
     func process() {
+        guard !enforceBetaExpirationIfNeeded(), !isProcessing else { return }
+        guard !includedFiles.isEmpty else {
+            statusMessage = "Select at least one MP4 file first"
+            return
+        }
+        isExportFolderDialogPresented = true
+    }
+
+    func handleExportFolderDialogResult(_ result: Result<URL, Error>) {
+        guard case let .success(folderURL) = result else {
+            statusMessage = "Export canceled"
+            return
+        }
+        startExport(to: folderURL)
+    }
+
+    private func startExport(to folderURL: URL) {
         guard !enforceBetaExpirationIfNeeded(), !isProcessing else { return }
         completionSummary = nil
         isCompletionAlertPresented = false
         let inputs = includedFiles.map(\.url)
-        guard !inputs.isEmpty else {
-            statusMessage = "Select at least one MP4 file first"
-            return
-        }
-
-        guard let outputTarget = filePanelService.chooseOutputTarget(
-            for: inputs,
-            mode: selectedMode,
-            defaultHighlightsReelOutputName: outputPathService.defaultHighlightsReelOutputName(for: inputs)
-        ) else {
-            statusMessage = "Export canceled"
-            return
-        }
+        guard !inputs.isEmpty else { return }
 
         let mode = selectedMode
         processingTask = Task {
-            await self.runExport(inputs: inputs, mode: mode, outputTarget: outputTarget)
+            let didAccess = folderURL.startAccessingSecurityScopedResource()
+            defer {
+                if didAccess { folderURL.stopAccessingSecurityScopedResource() }
+            }
+            await self.runExport(inputs: inputs, mode: mode, outputFolder: folderURL)
             self.processingTask = nil
         }
     }
@@ -459,7 +481,7 @@ final class AppViewModel {
         processingTask?.cancel()
     }
 
-    func runExport(inputs: [URL], mode: ProcessingMode, outputTarget: OutputTarget) async {
+    func runExport(inputs: [URL], mode: ProcessingMode, outputFolder: URL) async {
         guard !enforceBetaExpirationIfNeeded() else { return }
         isProcessing = true
         progress = 0
@@ -477,7 +499,7 @@ final class AppViewModel {
         case .full:
             result = await exportWorkflow.runFullExports(
                 inputs: inputs,
-                outputTarget: outputTarget,
+                outputFolder: outputFolder,
                 overlayOptions: HighlightsOverlayOptions(
                     timeOffsetSeconds: overlayTimeOffsetMilliseconds / 1000.0,
                     debugHUDEnabled: false
@@ -488,7 +510,7 @@ final class AppViewModel {
         case .highlights:
             result = await exportWorkflow.runHighlightsReelExport(
                 inputs: inputs,
-                outputTarget: outputTarget,
+                outputFolder: outputFolder,
                 filterMode: highlightFilterMode,
                 overlayOptions: HighlightsOverlayOptions(
                     timeOffsetSeconds: overlayTimeOffsetMilliseconds / 1000.0,

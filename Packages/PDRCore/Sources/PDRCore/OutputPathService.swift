@@ -1,36 +1,9 @@
 import Foundation
 
+/// Picks output file names inside a user-chosen folder. Never returns a path that already
+/// exists on disk or was already handed out in this run, so exports never overwrite anything.
 public struct OutputPathService: Sendable {
     public init() {}
-
-    public func outputURL(
-        for input: URL,
-        mode: ProcessingMode,
-        outputTarget: OutputTarget,
-        usedOutputPaths: inout Set<String>
-    ) -> URL {
-        switch outputTarget {
-        case let .singleFile(fileURL):
-            usedOutputPaths.insert(fileURL.standardizedFileURL.path)
-            return fileURL
-        case let .folder(folderURL):
-            return uniqueOutputURL(for: input, mode: mode, in: folderURL, usedOutputPaths: &usedOutputPaths)
-        }
-    }
-
-    public func highlightsReelOutputURL(from outputTarget: OutputTarget) throws -> URL {
-        guard case let .singleFile(outputURL) = outputTarget else {
-            throw ExportError.unsupportedOutputType
-        }
-        return outputURL
-    }
-
-    public func defaultHighlightsReelOutputName(for inputs: [URL]) -> String {
-        if inputs.count == 1, let first = inputs.first {
-            return ProcessingMode.highlights.defaultOutputName(for: first)
-        }
-        return "highlights.reel.mp4"
-    }
 
     public func uniqueOutputURL(
         for input: URL,
@@ -38,20 +11,35 @@ public struct OutputPathService: Sendable {
         in folderURL: URL,
         usedOutputPaths: inout Set<String>
     ) -> URL {
-        let preferredName = mode.defaultOutputName(for: input)
+        uniqueURL(preferredName: mode.defaultOutputName(for: input), in: folderURL, usedOutputPaths: &usedOutputPaths)
+    }
+
+    public func uniqueHighlightsReelURL(for inputs: [URL], in folderURL: URL) -> URL {
+        var usedOutputPaths: Set<String> = []
+        return uniqueURL(preferredName: highlightsReelOutputName(for: inputs), in: folderURL, usedOutputPaths: &usedOutputPaths)
+    }
+
+    public func highlightsReelOutputName(for inputs: [URL]) -> String {
+        if inputs.count == 1, let first = inputs.first {
+            return ProcessingMode.highlights.defaultOutputName(for: first)
+        }
+        return "highlights.reel.mp4"
+    }
+
+    private func uniqueURL(preferredName: String, in folderURL: URL, usedOutputPaths: inout Set<String>) -> URL {
         let preferredURL = folderURL.appendingPathComponent(preferredName)
         let ext = preferredURL.pathExtension
         let stem = preferredURL.deletingPathExtension().lastPathComponent
 
-        var suffix = 0
+        var suffix = 1
         while true {
             let candidateName: String
-            if suffix == 0 {
+            if suffix == 1 {
                 candidateName = preferredName
             } else if ext.isEmpty {
-                candidateName = "\(stem)-\(suffix + 1)"
+                candidateName = "\(stem)-\(suffix)"
             } else {
-                candidateName = "\(stem)-\(suffix + 1).\(ext)"
+                candidateName = "\(stem)-\(suffix).\(ext)"
             }
 
             let candidateURL = folderURL.appendingPathComponent(candidateName)

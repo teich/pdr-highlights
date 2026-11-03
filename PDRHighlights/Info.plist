@@ -5,7 +5,7 @@
 	<key>BetaBuildDate</key>
 	<string>2026-02-27</string>
 	<key>BetaExpirationEnabled</key>
-	<true/>
+	<false/>
 	<key>BetaValidityDays</key>
 	<integer>90</integer>
 </dict>

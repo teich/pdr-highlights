@@ -28,7 +28,7 @@ final class ExportWorkflow {
 
     func runFullExports(
         inputs: [URL],
-        outputTarget: OutputTarget,
+        outputFolder: URL,
         overlayOptions: HighlightsOverlayOptions,
         analysis: AnalysisProvider,
         onUpdate: @escaping @MainActor (Update) -> Void
@@ -51,10 +51,10 @@ final class ExportWorkflow {
             onUpdate(.status("Processing \(input.lastPathComponent) (\(sequence)/\(inputs.count))"))
 
             do {
-                let outputURL = outputPaths.outputURL(
+                let outputURL = outputPaths.uniqueOutputURL(
                     for: input,
                     mode: .full,
-                    outputTarget: outputTarget,
+                    in: outputFolder,
                     usedOutputPaths: &usedOutputPaths
                 )
                 let fileAnalysis = try await analysis(input)
@@ -122,7 +122,7 @@ final class ExportWorkflow {
 
     func runHighlightsReelExport(
         inputs: [URL],
-        outputTarget: OutputTarget,
+        outputFolder: URL,
         filterMode: HighlightFilterMode,
         overlayOptions: HighlightsOverlayOptions,
         analysis: AnalysisProvider,
@@ -130,7 +130,6 @@ final class ExportWorkflow {
         onUpdate: @escaping @MainActor (Update) -> Void
     ) async -> Result {
         do {
-            let outputURL = try outputPaths.highlightsReelOutputURL(from: outputTarget)
             let total = Double(max(1, inputs.count))
             var reelInputs: [HighlightsReelInput] = []
 
@@ -160,6 +159,8 @@ final class ExportWorkflow {
                 throw ExportError.noHighlightsSelected
             }
 
+            // Name the file only now, so a file created meanwhile in the folder is not overwritten.
+            let outputURL = outputPaths.uniqueHighlightsReelURL(for: inputs, in: outputFolder)
             onUpdate(.progress(0.45))
             try await reportingProgress({ onProgress in
                 try await self.exporter.exportHighlightsReel(

@@ -67,7 +67,7 @@ Core (`Packages/PDRCore/Sources/PDRCore/`):
 ## Output/File Safety Rules
 - When exporting batches to a folder, output names must be unique within the run.
 - Never rely on implicit overwrites for multi-file workflows.
-- Single-file explicit save locations can still be replace-on-export.
+- Exports always go to a user-chosen folder (SwiftUI `.fileImporter`); file names come from `OutputPathService` and never replace an existing file.
 
 ## PR Checklist (Lightweight)
 - Builds successfully with `xcodebuild`, and `swift test --package-path Packages/PDRCore` passes.

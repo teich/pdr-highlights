@@ -1,6 +1,7 @@
 import AVKit
 import PDRCore
 import SwiftUI
+import UniformTypeIdentifiers
 
 struct DetailPaneView: View {
     private let timelineBarHeight: CGFloat = 44
@@ -55,6 +56,22 @@ struct DetailPaneView: View {
         .padding(16)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         .animation(.easeInOut, value: viewModel.selectedMode)
+        .fileImporter(
+            isPresented: Binding(
+                get: { viewModel.isExportFolderDialogPresented },
+                set: { viewModel.isExportFolderDialogPresented = $0 }
+            ),
+            allowedContentTypes: [.folder]
+        ) { result in
+            viewModel.handleExportFolderDialogResult(result)
+        }
+        .fileDialogMessage(exportFolderDialogMessage)
+        .fileDialogConfirmationLabel("Export Here")
+    }
+
+    private var exportFolderDialogMessage: String {
+        let what = viewModel.selectedMode == .highlights ? "the highlights reel" : "one overlay video per file"
+        return "Choose a folder for \(what). Files are named automatically and never replace existing files."
     }
 
     private var modeSection: some View {

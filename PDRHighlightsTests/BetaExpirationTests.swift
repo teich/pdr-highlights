@@ -43,7 +43,7 @@ struct BetaExpirationTests {
         await viewModel.runExport(
             inputs: [URL(fileURLWithPath: "/tmp/input.mp4")],
             mode: .full,
-            outputTarget: .singleFile(URL(fileURLWithPath: "/tmp/output.mp4"))
+            outputFolder: FileManager.default.temporaryDirectory
         )
 
         #expect(viewModel.files.isEmpty)

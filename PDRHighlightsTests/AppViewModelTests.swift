@@ -124,10 +124,54 @@ struct AppViewModelTests {
         let segment = viewModel.files[0].highlights(for: .onlyBest)[0]
 
         viewModel.toggleSegmentIncluded(segment, in: FileItem.id(for: urlA))
-        await viewModel.runExport(inputs: [urlA], mode: .highlights, outputTarget: .singleFile(URL(fileURLWithPath: "/tmp/reel.mp4")))
+        await viewModel.runExport(inputs: [urlA], mode: .highlights, outputFolder: FileManager.default.temporaryDirectory)
 
         #expect(await exporter.reelExportCount == 0)
         #expect(viewModel.statusMessage == "Highlights reel failed: No highlight segments were selected")
+    }
+
+    @Test("Export asks for a folder only when something is included, and a canceled dialog says so")
+    func exportFolderDialogFlow() async {
+        let exporter = StubExporter()
+        let viewModel = AppViewModel(analyzer: StubAnalyzer(), exportService: exporter)
+
+        viewModel.process()
+        #expect(!viewModel.isExportFolderDialogPresented)
+        #expect(viewModel.statusMessage == "Select at least one MP4 file first")
+
+        viewModel.addDroppedURLs([urlA])
+        viewModel.process()
+        #expect(viewModel.isExportFolderDialogPresented)
+
+        viewModel.handleExportFolderDialogResult(.failure(CocoaError(.userCancelled)))
+        #expect(viewModel.statusMessage == "Export canceled")
+        #expect(await exporter.reelExportCount == 0)
+    }
+
+    @Test("Choosing an export folder runs the export there")
+    func exportFolderDialogRunsExport() async throws {
+        let exporter = StubExporter()
+        let viewModel = AppViewModel(analyzer: StubAnalyzer(), exportService: exporter)
+        let folder = try TestFixtures.makeTempDirectory()
+        defer { try? FileManager.default.removeItem(at: folder) }
+        viewModel.addDroppedURLs([urlA])
+        await waitUntil { viewModel.readyFiles.count == 1 }
+
+        viewModel.handleExportFolderDialogResult(.success(folder))
+        await waitUntil { viewModel.completionSummary != nil }
+
+        #expect(viewModel.completionSummary?.outputURLs == [folder.appendingPathComponent("a.highlights.mp4")])
+    }
+
+    @Test("Add Files dialog results are added to the list")
+    func addFilesDialogAddsFiles() async {
+        let viewModel = AppViewModel(analyzer: StubAnalyzer())
+
+        viewModel.chooseAndAddFiles()
+        #expect(viewModel.isAddFilesDialogPresented)
+        viewModel.handleAddFilesDialogResult(.success([urlA, urlB]))
+
+        #expect(viewModel.files.map(\.fileName) == ["a.mp4", "b.mp4"])
     }
 
     @Test("Full export through the view model sets final status and completion")
@@ -137,7 +181,7 @@ struct AppViewModelTests {
         let folder = try TestFixtures.makeTempDirectory()
         defer { try? FileManager.default.removeItem(at: folder) }
 
-        await viewModel.runExport(inputs: [urlA], mode: .full, outputTarget: .folder(folder))
+        await viewModel.runExport(inputs: [urlA], mode: .full, outputFolder: folder)
 
         #expect(viewModel.statusMessage == "Done: 1 full file(s) exported")
         #expect(viewModel.progress == 1)

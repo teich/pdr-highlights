@@ -17,7 +17,7 @@ struct ExportWorkflowTests {
 
         let result = await ExportWorkflow(exporter: exporter).runFullExports(
             inputs: inputs,
-            outputTarget: .folder(folder),
+            outputFolder: folder,
             overlayOptions: options,
             analysis: { TestFixtures.analysis(for: $0) },
             onUpdate: { _ in }
@@ -38,7 +38,7 @@ struct ExportWorkflowTests {
 
         _ = await ExportWorkflow(exporter: exporter).runFullExports(
             inputs: [inputs[0]],
-            outputTarget: .folder(folder),
+            outputFolder: folder,
             overlayOptions: options,
             analysis: { TestFixtures.analysis(for: $0) },
             onUpdate: { _ in }
@@ -55,7 +55,7 @@ struct ExportWorkflowTests {
 
         let result = await ExportWorkflow(exporter: exporter).runFullExports(
             inputs: inputs,
-            outputTarget: .folder(folder),
+            outputFolder: folder,
             overlayOptions: options,
             analysis: { TestFixtures.analysis(for: $0) },
             onUpdate: { _ in }
@@ -73,7 +73,7 @@ struct ExportWorkflowTests {
 
         let result = await ExportWorkflow(exporter: exporter).runFullExports(
             inputs: inputs,
-            outputTarget: .folder(folder),
+            outputFolder: folder,
             overlayOptions: options,
             analysis: { TestFixtures.analysis(for: $0) },
             onUpdate: { _ in }
@@ -92,7 +92,7 @@ struct ExportWorkflowTests {
 
         let result = await ExportWorkflow(exporter: exporter).runHighlightsReelExport(
             inputs: inputs,
-            outputTarget: .singleFile(URL(fileURLWithPath: "/tmp/reel.mp4")),
+            outputFolder: FileManager.default.temporaryDirectory,
             filterMode: .onlyBest,
             overlayOptions: options,
             analysis: { url in
@@ -115,7 +115,7 @@ struct ExportWorkflowTests {
 
         let result = await ExportWorkflow(exporter: exporter).runHighlightsReelExport(
             inputs: [inputs[0]],
-            outputTarget: .singleFile(URL(fileURLWithPath: "/tmp/reel.mp4")),
+            outputFolder: FileManager.default.temporaryDirectory,
             filterMode: .onlyBest,
             overlayOptions: options,
             analysis: { TestFixtures.analysis(for: $0) },
@@ -136,7 +136,7 @@ struct ExportWorkflowTests {
 
         _ = await ExportWorkflow(exporter: exporter).runHighlightsReelExport(
             inputs: [inputs[0]],
-            outputTarget: .singleFile(URL(fileURLWithPath: "/tmp/reel.mp4")),
+            outputFolder: FileManager.default.temporaryDirectory,
             filterMode: .onlyBest,
             overlayOptions: options,
             analysis: { TestFixtures.analysis(for: $0) },

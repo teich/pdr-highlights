@@ -20,15 +20,9 @@ public protocol ExportServicing: Sendable {
     ) async throws
 }
 
-public enum OutputTarget: Sendable, Equatable {
-    case singleFile(URL)
-    case folder(URL)
-}
-
 public enum ExportError: LocalizedError, Sendable, Equatable {
     case missingVideoTrack
     case compositionTrackFailed
-    case unsupportedOutputType
     case noHighlightsSelected
     case exportFailed(String)
 
@@ -38,8 +32,6 @@ public enum ExportError: LocalizedError, Sendable, Equatable {
             return "Input has no video track"
         case .compositionTrackFailed:
             return "Failed to create composition track"
-        case .unsupportedOutputType:
-            return "No supported output file type available"
         case .noHighlightsSelected:
             return "No highlight segments were selected"
         case let .exportFailed(message):
