@@ -3,41 +3,50 @@
 This repository is a solo side project. Optimize for clarity, small safe changes, and quick iteration over process-heavy patterns.
 
 ## Project Layout
-- `./PDRHighlights`: App code.
-- `./PDRHighlights.xcodeproj`: Xcode project.
-- `./PDRHighlightsTests`: Swift Testing test suites.
+- `./PDRHighlights`: App code (UI, view models, export workflow). Default actor isolation is `MainActor`.
+- `./Packages/PDRCore`: Local Swift 6 package with all non-UI logic. No default isolation; heavy entry points are `@concurrent` so they never run on the main thread.
+- `./PDRHighlights.xcodeproj`: Xcode project (references `Packages/PDRCore` as a local package).
+- `./PDRHighlightsTests`: App-level Swift Testing suites (view model, export workflow, UI helpers).
 
 ## Architecture Map
-- `ContentView.swift`: SwiftUI shell and UI wiring.
-- `SidebarView.swift`: File list, include/exclude controls (tri-state + row toggles), and drag/drop area.
-- `DetailPaneView.swift`: Main detail panel and export actions.
+App (`PDRHighlights/`):
+- `ContentView.swift`: SwiftUI shell, export sheet, skipped-files alert.
+- `SidebarView.swift`: File list, include/exclude controls (tri-state + row toggles), drag/drop, context menu.
+- `DetailPaneView.swift`: Preview, highlight timeline, export actions.
 - `ExportProgressSheet.swift`: Export progress UI and status messaging.
 - `OverlayTimingSettingsView.swift`: Telemetry/overlay timing offset settings and debug HUD toggle.
-- `AppViewModel.swift`: Main UI-facing orchestration, selection state, and export flows.
-- `TelemetryExtraction.swift`: End-to-end telemetry extraction orchestration.
-- `MP4BoxParser.swift`: MP4 box and table parsing.
+- `Models.swift`: `FileItem`, the single per-file record (status, analysis, inclusion, excluded segments, thumbnail).
+- `AppViewModel.swift`: File list, analysis scheduling, inclusion, export entry points.
+- `ExportWorkflow.swift`: Full/reel export orchestration; drains progress before returning so the final status always wins.
+- `PreviewPlayerModel.swift` / `PreviewClipPlaybackController.swift`: Detail-pane AVPlayer and clip playback.
+
+Core (`Packages/PDRCore/Sources/PDRCore/`):
+- `TelemetryAnalyzer.swift`: One pass per file -> `FileAnalysis` (whole-file stats, overlay samples, best + maybe-interesting segments). Typed `TelemetryAnalysisError`.
+- `MP4BoxParser.swift`: MP4 box and sample-table parsing.
 - `AliveDriveMetadataParser.swift`: `adco/adud/adcr/adcp` metadata parsing.
-- `TelemetryDecoder.swift`: Observation decoding and telemetry sample generation.
-- `HighlightPlanner.swift`: Highlight scoring and segment selection.
-- `MP4DiscoveryService.swift`: MP4 discovery + input dedupe.
-- `OutputPathService.swift`: Collision-safe output path selection.
-- `ThumbnailService.swift`: Thumbnail generation.
-- `ExportService.swift`: Multi-file export orchestration and video writing integration.
-- `OverlayRenderer.swift`: HUD rendering/compositing pipeline.
+- `TelemetryDecoder.swift`: Packet decoding into overlay samples and per-second feature buckets.
+- `HighlightPlanner.swift`: Scoring, segment selection, and the non-overlapping best/maybe merge.
+- `OverlayRenderer.swift`: HUD rendering/compositing.
+- `ExportService.swift`: AVAssetReader/Writer overlay pipeline for full and reel exports.
+- `ConcurrencyLimiter.swift`: FIFO, cancellation-aware limit on concurrent analyses.
+- `OutputPathService.swift`, `MP4DiscoveryService.swift`, `ThumbnailService.swift`: Paths, discovery, thumbnails.
 
 ## Canonical Commands
-- Build:
+- Build app:
   - `xcodebuild -project PDRHighlights.xcodeproj -scheme PDRHighlights -configuration Debug -sdk macosx build`
-- Test:
+- Test app:
   - `xcodebuild -project PDRHighlights.xcodeproj -scheme PDRHighlights -configuration Debug -sdk macosx -destination 'platform=macOS' test`
-- Quick file listing:
-  - `rg --files PDRHighlights`
+- Test core (fast, no Xcode project):
+  - `swift test --package-path Packages/PDRCore`
 - Search code:
-  - `rg -n "<pattern>" PDRHighlights`
+  - `rg -n "<pattern>" PDRHighlights Packages/PDRCore/Sources`
 
 ## Working Conventions
 - Keep behavior changes explicit and localized.
 - Prefer extracting small helper types over growing `AppViewModel`.
+- New non-UI logic goes in `PDRCore`; keep its public surface small and its heavy work `@concurrent`.
+- Per-file state lives on `FileItem`; don't add parallel `[path: value]` dictionaries to the view model.
+- Background work that writes back to the view model must check it is still current (see the analysis token in `AppViewModel`).
 - Avoid silent destructive behavior (especially output file overwrites).
 - Keep UI strings and behavior aligned with actual product behavior.
 - Keep async tasks cancellation-safe and main-thread UI updates in `MainActor`.
@@ -50,8 +59,9 @@ This repository is a solo side project. Optimize for clarity, small safe changes
 - Prefer Swift Testing (`import Testing`) for new tests.
 - For bug reports, add a failing regression test first when feasible, then implement the fix.
 - Favor deterministic unit tests around pure merge/planning/export-selection logic over large media fixtures.
-- When tests touch `@MainActor` app types (for example `AppViewModel`/`TelemetrySessionProvider` paths), mark the suite or test `@MainActor` to avoid Swift 6 isolation warnings.
-- Do not use `NSLock.lock()/unlock()` from async contexts in tests; prefer actor-backed counters/state for async-safe synchronization.
+- App tests run in Swift 6 mode with `MainActor` default isolation; mark suites that touch app types `@MainActor`.
+- Put tests for parsing/decoding/planning/export in `Packages/PDRCore/Tests`; app tests use the stubs in `PDRHighlightsTests/TestSupport.swift`.
+- Do not use `NSLock.lock()/unlock()` from async contexts in tests; prefer actor-backed stubs (`StubAnalyzer`, `StubExporter`).
 - For SwiftUI crash fixes driven by selection/fallback logic, extract a small pure helper and unit test it directly.
 
 ## Output/File Safety Rules
@@ -60,7 +70,7 @@ This repository is a solo side project. Optimize for clarity, small safe changes
 - Single-file explicit save locations can still be replace-on-export.
 
 ## PR Checklist (Lightweight)
-- Builds successfully with `xcodebuild`.
+- Builds successfully with `xcodebuild`, and `swift test --package-path Packages/PDRCore` passes.
 - No new deprecation warnings in touched paths.
 - No unused helper paths introduced.
 - User-visible behavior changes are reflected in labels/messages.

@@ -29,25 +29,25 @@ struct PDRHighlightsApp: App {
             CommandGroup(after: .pasteboard) {
                 Divider()
 
-                Button("Select All Files") {
-                    viewModel.selectAll()
+                Button("Include All Files in Export") {
+                    viewModel.includeAll()
                 }
-                .keyboardShortcut("a")
-                .disabled(viewModel.droppedFiles.isEmpty || viewModel.isBetaExpired)
+                .keyboardShortcut("a", modifiers: [.command, .option])
+                .disabled(viewModel.includableFiles.isEmpty || viewModel.isBetaExpired)
 
-                Button("Deselect All Files") {
-                    viewModel.deselectAll()
+                Button("Exclude All Files from Export") {
+                    viewModel.excludeAll()
                 }
-                .keyboardShortcut("a", modifiers: [.command, .shift])
-                .disabled(viewModel.selectedFilePathKeys.isEmpty || viewModel.isBetaExpired)
+                .keyboardShortcut("a", modifiers: [.command, .option, .shift])
+                .disabled(viewModel.includedFileCount == 0 || viewModel.isBetaExpired)
 
                 Divider()
 
                 Button("Remove Selected") {
-                    viewModel.removeSelectedFiles()
+                    viewModel.removeSidebarSelection()
                 }
                 .keyboardShortcut(.delete)
-                .disabled(viewModel.selectedFilePathKeys.isEmpty || viewModel.isProcessing || viewModel.isBetaExpired)
+                .disabled(viewModel.sidebarSelection.isEmpty || viewModel.isProcessing || viewModel.isBetaExpired)
             }
         }
 

@@ -1,5 +1,6 @@
 import AppKit
 import Foundation
+import PDRCore
 import UniformTypeIdentifiers
 
 @MainActor

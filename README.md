@@ -45,12 +45,14 @@ Point the marketing site download button at the stable URL:
 ## Project Structure
 
 ```
-PDRHighlights/
-├── App/            App entry point
-├── Views/          SwiftUI views (sidebar, detail pane, export sheet, timing settings)
-├── ViewModels/     AppViewModel orchestration and state
-├── Models/         Data types and enums
-├── Services/       Telemetry extraction, export pipeline, thumbnails, file discovery
-├── Parsing/        MP4 box parser, AliveDrive metadata decoder
-└── Rendering/      HUD overlay renderer (CoreImage/CGContext)
+PDRHighlights/                 macOS app (SwiftUI, main-actor by default)
+├── App/                       App entry point and menu commands
+├── Views/                     Sidebar, detail pane, export sheet, timing settings
+├── ViewModels/                AppViewModel, preview player, clip playback
+├── Models/                    FileItem (per-file state) and UI models
+└── Services/                  Export workflow (progress ordering), file panels
+Packages/PDRCore/              Swift 6 package, no UI, runs off the main actor
+├── Sources/PDRCore/           MP4/AliveDrive parsing, telemetry decoding, highlight
+│                              planning, HUD rendering, video export, thumbnails
+└── Tests/PDRCoreTests/        Core unit + end-to-end export tests (`swift test`)
 ```

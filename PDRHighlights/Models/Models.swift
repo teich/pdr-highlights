@@ -1,8 +1,33 @@
+import AppKit
 import Foundation
+import PDRCore
 
-struct DroppedFileItem: Identifiable {
+enum FileStatus {
+    case queued
+    case analyzing
+    case ready(FileAnalysis)
+    case failed(TelemetryAnalysisError)
+}
+
+/// Everything the app tracks about one dropped file.
+struct FileItem: Identifiable {
+    let id: String
     let url: URL
-    var quickScanStatus: QuickScanStatus
+    var status: FileStatus = .queued
+    var isIncluded = true
+    var excludedSegmentKeys: Set<PlannedSegmentKey> = []
+    var thumbnail: NSImage?
+
+    init(url: URL, status: FileStatus = .queued, isIncluded: Bool = true) {
+        self.id = Self.id(for: url)
+        self.url = url
+        self.status = status
+        self.isIncluded = isIncluded
+    }
+
+    static func id(for url: URL) -> String {
+        url.standardizedFileURL.path
+    }
 
     static let durationFormatter: DateComponentsFormatter = {
         let formatter = DateComponentsFormatter()
@@ -12,62 +37,48 @@ struct DroppedFileItem: Identifiable {
         return formatter
     }()
 
-    init(url: URL, quickScanStatus: QuickScanStatus = .pending) {
-        self.url = url
-        self.quickScanStatus = quickScanStatus
+    var fileName: String { url.lastPathComponent }
+
+    var analysis: FileAnalysis? {
+        if case let .ready(analysis) = status { return analysis }
+        return nil
     }
 
-    var id: String { pathKey }
-    var pathKey: String { url.standardizedFileURL.path }
-    var fileName: String { url.lastPathComponent }
+    var isFailed: Bool {
+        if case .failed = status { return true }
+        return false
+    }
+
+    var isPending: Bool {
+        switch status {
+        case .queued, .analyzing: return true
+        case .ready, .failed: return false
+        }
+    }
+
+    var failureReason: String? {
+        if case let .failed(error) = status { return error.userFacingReason }
+        return nil
+    }
+
+    func highlights(for filterMode: HighlightFilterMode) -> [PlannedSegment] {
+        analysis?.highlights(for: filterMode) ?? []
+    }
+
+    func includedHighlights(from segments: [PlannedSegment]) -> [PlannedSegment] {
+        guard !excludedSegmentKeys.isEmpty else { return segments }
+        return segments.filter { !excludedSegmentKeys.contains($0.key) }
+    }
+
     var durationLabel: String {
-        guard let seconds = quickStats?.durationSeconds else { return "Duration pending" }
+        guard let seconds = analysis?.durationSeconds else { return "Duration pending" }
         let formatted = Self.durationFormatter.string(from: seconds) ?? "\(Int(seconds))s"
         return "\(formatted) total"
     }
-    var maxSpeedMPHValue: Double { quickStats?.maxSpeedMPH ?? -1 }
-    var maxRPMValue: Double { quickStats?.maxRPM ?? -1 }
-    var maxCombinedGValue: Double { quickStats?.maxCombinedG ?? -1 }
-    var wotSecondsValue: Double { quickStats?.wotSeconds ?? -1 }
-    var quickStats: QuickTelemetryStats? {
-        if case let .done(stats) = quickScanStatus {
-            return stats
-        }
-        return nil
-    }
-    var isFailed: Bool {
-        if case .failed = quickScanStatus { return true }
-        return false
-    }
-    var failureReasonUserFacing: String {
-        guard case let .failed(message) = quickScanStatus else { return "" }
-        let lower = message.lowercased()
-        if lower.contains("adrv") || lower.contains("telemetry") || lower.contains("adco") {
-            return "No PDR Data"
-        }
-        if lower.contains("moov") {
-            return "Not a Valid MP4"
-        }
-        if lower.contains("empty") {
-            return "Empty File"
-        }
-        return "Unsupported File"
-    }
-    var quickScanLabel: String {
-        switch quickScanStatus {
-        case .pending: return "Queued"
-        case .scanning: return "Scanning"
-        case .done: return "Ready"
-        case .failed: return "Failed"
-        }
-    }
-    var quickStatsSummary: String {
-        guard let stats = quickStats else {
-            if isFailed {
-                return failureReasonUserFacing
-            }
-            return "Stats pending"
-        }
+
+    var statsSummary: String {
+        if let failureReason { return failureReason }
+        guard let stats = analysis?.stats else { return "Stats pending" }
         return String(
             format: "%.0f mph  |  %.0f rpm  |  WOT %.1fs  |  G %.2f",
             stats.maxSpeedMPH,
@@ -76,13 +87,6 @@ struct DroppedFileItem: Identifiable {
             stats.maxCombinedG
         )
     }
-}
-
-enum QuickScanStatus {
-    case pending
-    case scanning
-    case done(QuickTelemetryStats)
-    case failed(String)
 }
 
 struct ProcessingCompletionSummary {

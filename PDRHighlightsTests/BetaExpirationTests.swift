@@ -1,5 +1,6 @@
 import Foundation
 import Testing
+import PDRCore
 @testable import PDRHighlights
 
 @MainActor
@@ -28,29 +29,27 @@ struct BetaExpirationTests {
         #expect(expirationDate == expected)
     }
 
-    @Test("Expired beta blocks full export path")
-    func expiredBetaBlocksFullExportPath() async {
-        let telemetrySpy = BetaTestTelemetryExtractor()
-        let exportSpy = BetaTestExportService()
-        let expiredStatus = BetaExpirationStatus(
-            isExpired: true,
-            expirationDate: Date(),
-            message: "expired"
-        )
-
+    @Test("Expired beta blocks the export path and file analysis")
+    func expiredBetaBlocksExportPath() async {
+        let analyzer = StubAnalyzer()
+        let exporter = StubExporter()
         let viewModel = AppViewModel(
-            telemetryExtractor: telemetrySpy,
-            exportService: exportSpy,
-            betaExpirationStatus: expiredStatus
+            analyzer: analyzer,
+            exportService: exporter,
+            betaExpirationStatus: BetaExpirationStatus(isExpired: true, expirationDate: Date(), message: "expired")
         )
 
-        await viewModel.runFullExports(
+        viewModel.addDroppedURLs([URL(fileURLWithPath: "/tmp/input.mp4")])
+        await viewModel.runExport(
             inputs: [URL(fileURLWithPath: "/tmp/input.mp4")],
+            mode: .full,
             outputTarget: .singleFile(URL(fileURLWithPath: "/tmp/output.mp4"))
         )
 
-        #expect(exportSpy.exportFullVideoWithOverlayCallCount == 0)
-        #expect(telemetrySpy.extractCallCount == 0)
+        #expect(viewModel.files.isEmpty)
+        #expect(await exporter.fullExportCount == 0)
+        #expect(await analyzer.callCount == 0)
+        #expect(viewModel.statusMessage == "expired")
     }
 
     private func date(
@@ -71,92 +70,5 @@ struct BetaExpirationTests {
         components.second = second
         components.timeZone = calendar.timeZone
         return calendar.date(from: components)
-    }
-}
-
-private final class BetaTestTelemetryExtractor: @unchecked Sendable, TelemetryExtractionService {
-    var extractCallCount = 0
-
-    func extract(from inputURL: URL, filterMode: HighlightFilterMode) async throws -> TelemetrySession {
-        extractCallCount += 1
-        return TelemetrySession(
-            inputURL: inputURL,
-            fileSizeBytes: 1,
-            highlightSegmentLines: [],
-            highlightSegments: [],
-            overlaySamplesByDecisecond: [:]
-        )
-    }
-
-    func quickScan(from inputURL: URL) async throws -> QuickTelemetryStats {
-        QuickTelemetryStats(
-            maxSpeedMPH: 0,
-            maxRPM: 0,
-            maxCombinedG: 0,
-            peakCombinedGSecond: nil,
-            wotSeconds: 0,
-            durationSeconds: 0,
-            fileSizeBytes: 1
-        )
-    }
-}
-
-private final class BetaTestExportService: @unchecked Sendable, ExportServicing {
-    var exportFullVideoWithOverlayCallCount = 0
-
-    func exportFullVideo(
-        inputURL: URL,
-        outputURL: URL,
-        onProgress: @escaping (Double) -> Void
-    ) async throws {
-        onProgress(1)
-    }
-
-    func exportFullVideoWithOverlay(
-        inputURL: URL,
-        overlaySamplesByDecisecond: [Int: OverlayTelemetrySample],
-        overlayOptions: HighlightsOverlayOptions,
-        outputURL: URL,
-        onProgress: @escaping (Double) -> Void
-    ) async throws {
-        exportFullVideoWithOverlayCallCount += 1
-        onProgress(1)
-    }
-
-    func exportHighlightsReel(
-        inputs: [HighlightsReelInput],
-        overlayOptions: HighlightsOverlayOptions,
-        outputURL: URL,
-        onProgress: @escaping (Double) -> Void
-    ) async throws {
-        onProgress(1)
-    }
-
-    func buildOutputURL(
-        for input: URL,
-        mode: ProcessingMode,
-        outputTarget: OutputTarget,
-        isSingleInput: Bool,
-        usedOutputPaths: inout Set<String>
-    ) throws -> URL {
-        switch outputTarget {
-        case let .singleFile(url):
-            return url
-        case let .folder(folder):
-            return folder.appendingPathComponent("out.mp4")
-        }
-    }
-
-    func buildHighlightsReelOutputURL(from outputTarget: OutputTarget) throws -> URL {
-        switch outputTarget {
-        case let .singleFile(url):
-            return url
-        case let .folder(folder):
-            return folder.appendingPathComponent("highlights.mp4")
-        }
-    }
-
-    func defaultHighlightsReelOutputName(for inputs: [URL]) -> String {
-        "highlights.reel.mp4"
     }
 }

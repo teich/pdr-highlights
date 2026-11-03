@@ -1,4 +1,5 @@
 import AVKit
+import PDRCore
 import SwiftUI
 
 struct DetailPaneView: View {
@@ -6,16 +7,37 @@ struct DetailPaneView: View {
     private let minimumTimelineHitWidth: CGFloat = 18
 
     var viewModel: AppViewModel
-    var primarySelectedFile: DroppedFileItem?
-    var previewPlayer: AVPlayer?
-    var timelineBars: [TimelineBar]
-    var timelineDurationSeconds: Double?
-    var previewCurrentSecond: Double?
-    var isPreviewPlaying: Bool
-    var isHighlightAnalysisInProgress: Bool
+    var preview: PreviewPlayerModel
     @Binding var selectedHighlightSegmentIndex: Int?
-    var onPlayPreviewSegment: (PlannedSegment) -> Void
-    var onToggleHighlightSegmentInclusion: (PlannedSegment) -> Void
+
+    private var primaryFile: FileItem? { viewModel.primaryFile }
+    private var previewCurrentSecond: Double? { preview.currentSecond }
+    private var isPreviewPlaying: Bool { preview.isPlaying }
+    private var isHighlightAnalysisInProgress: Bool { primaryFile?.isPending ?? false }
+
+    private var timelineDurationSeconds: Double? {
+        guard let file = primaryFile else { return nil }
+        let segments = file.highlights(for: viewModel.highlightFilterMode)
+        guard !segments.isEmpty else { return nil }
+        let maxSegmentEnd = Double(segments.map(\.endSecond).max() ?? 1)
+        return max(file.analysis?.durationSeconds ?? 0, maxSegmentEnd, 1)
+    }
+
+    private var timelineBars: [TimelineBar] {
+        guard let file = primaryFile, let timelineDuration = timelineDurationSeconds else { return [] }
+        return file.highlights(for: viewModel.highlightFilterMode).map { segment in
+            let clampedStart = min(Double(max(0, segment.startSecond)), timelineDuration)
+            let clampedEnd = min(Double(max(segment.endSecond, segment.startSecond)) + 1.0, timelineDuration)
+            let widthSeconds = max(0.5, clampedEnd - clampedStart)
+            return TimelineBar(
+                segment: segment,
+                startRatio: CGFloat(clampedStart / timelineDuration),
+                widthRatio: min(max(CGFloat(widthSeconds / timelineDuration), 0.002), 1.0),
+                tier: segment.tier,
+                isIncludedInExport: !file.excludedSegmentKeys.contains(segment.key)
+            )
+        }
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
@@ -58,13 +80,13 @@ struct DetailPaneView: View {
     private var previewSection: some View {
         GroupBox {
             VStack(alignment: .leading, spacing: 8) {
-                Text(primarySelectedFile?.fileName ?? "No selected file")
+                Text(primaryFile?.fileName ?? "No selected file")
                     .font(.headline)
                 ZStack {
                     RoundedRectangle(cornerRadius: 10)
                         .fill(Color.black)
-                    if let previewPlayer {
-                        PreviewPlayerView(player: previewPlayer)
+                    if let player = preview.player {
+                        PreviewPlayerView(player: player)
                             .clipShape(RoundedRectangle(cornerRadius: 10))
                     } else {
                         ContentUnavailableView(
@@ -118,7 +140,7 @@ struct DetailPaneView: View {
 
                         Button {
                             selectedHighlightSegmentIndex = index
-                            onPlayPreviewSegment(bar.segment)
+                            preview.play(segment: bar.segment)
                         } label: {
                             Color.clear
                                 .frame(width: hitWidth, height: timelineBarHeight)
@@ -128,7 +150,9 @@ struct DetailPaneView: View {
                         .allowsHitTesting(layout.hitWidth > 0)
                         .contextMenu {
                             Button(bar.isIncludedInExport ? "Exclude from Export" : "Include in Export") {
-                                onToggleHighlightSegmentInclusion(bar.segment)
+                                if let file = primaryFile {
+                                    viewModel.toggleSegmentIncluded(bar.segment, in: file.id)
+                                }
                             }
                         }
                         .offset(x: layout.hitStart, y: 0)
@@ -182,7 +206,7 @@ struct DetailPaneView: View {
 
                 Spacer()
 
-                Button(viewModel.goButtonTitle) {
+                Button(viewModel.exportButtonTitle) {
                     viewModel.process()
                 }
                 .buttonStyle(.borderedProminent)
@@ -191,7 +215,7 @@ struct DetailPaneView: View {
                 .frame(minWidth: 148, minHeight: 50)
                 .padding(.vertical, 6)
                 .keyboardShortcut(.defaultAction)
-                .disabled(viewModel.selectedFileCount == 0 || viewModel.isProcessing || viewModel.isBetaExpired)
+                .disabled(viewModel.includedFileCount == 0 || viewModel.isProcessing || viewModel.isBetaExpired)
                 .accessibilityHint("Export selected files with the chosen mode")
             }
             .padding(.vertical, 2)
@@ -223,8 +247,8 @@ struct DetailPaneView: View {
 
     private var selectedHighlightFilterBinding: Binding<HighlightFilterMode> {
         Binding(
-            get: { viewModel.selectedHighlightFilterMode },
-            set: { viewModel.selectedHighlightFilterMode = $0 }
+            get: { viewModel.highlightFilterMode },
+            set: { viewModel.highlightFilterMode = $0 }
         )
     }
 

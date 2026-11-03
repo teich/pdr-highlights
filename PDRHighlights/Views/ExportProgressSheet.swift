@@ -14,10 +14,6 @@ struct ExportProgressSheet: View {
             return completionMessage
         }
 
-        if viewModel.progress >= 1, viewModel.statusMessage.contains("%") {
-            return nil
-        }
-
         return viewModel.statusMessage
     }
 

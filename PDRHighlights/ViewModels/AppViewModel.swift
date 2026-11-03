@@ -1,7 +1,7 @@
-import AVFoundation
 import AppKit
 import Foundation
 import Observation
+import PDRCore
 import SwiftUI
 
 @Observable
@@ -13,18 +13,22 @@ final class AppViewModel {
     }
 
     private static let defaultReadyMessage = "Drop MP4 files to begin"
+    private static let maxConcurrentAnalyses = 2
 
+    var files: [FileItem] = []
+    /// Rows highlighted in the sidebar list. Distinct from `FileItem.isIncluded` (the export checkboxes).
+    var sidebarSelection: Set<FileItem.ID> = []
     var selectedMode: ProcessingMode = .highlights
-    var selectedHighlightFilterMode: HighlightFilterMode = .onlyBest
-    var droppedFiles: [DroppedFileItem] = []
+    var highlightFilterMode: HighlightFilterMode = .onlyBest
     var isDropTargeted = false
-    var isProcessing = false
-    var progress: Double = 0
-    var statusMessage = AppViewModel.defaultReadyMessage
-    var activeFileName: String?
-    var highlightSegmentLines: [String] = []
-    var highlightSegmentPreviewText = ""
-    var selectedFilePathKeys: Set<String> = []
+    private(set) var isProcessing = false
+    private(set) var progress: Double = 0
+    private(set) var statusMessage = AppViewModel.defaultReadyMessage
+    private(set) var activeFileName: String?
+    private(set) var completionSummary: ProcessingCompletionSummary?
+    var isCompletionAlertPresented = false
+    private(set) var rejectedFileSummaries: [String] = []
+    var isRejectionAlertPresented = false
     var overlayTimeOffsetMilliseconds: Double = 650 {
         didSet {
             UserDefaults.standard.set(overlayTimeOffsetMilliseconds, forKey: PreferencesKey.overlayTimeOffsetMilliseconds)
@@ -35,26 +39,18 @@ final class AppViewModel {
             UserDefaults.standard.set(isOverlayTimingDebugHUDEnabled, forKey: PreferencesKey.overlayTimingDebugHUDEnabled)
         }
     }
-    var completionSummary: ProcessingCompletionSummary?
-    var isCompletionAlertPresented = false
-    var rejectedFileSummaries: [String] = []
-    var isRejectionAlertPresented = false
-    private(set) var highlightPreviewSegmentsByPath: [String: [PlannedSegment]] = [:]
-    private(set) var highlightTierByPath: [String: [PlannedSegmentKey: HighlightTier]] = [:]
-    private(set) var excludedHighlightSegmentsByPath: [String: Set<PlannedSegmentKey>] = [:]
-    private(set) var thumbnailByPath: [String: NSImage] = [:]
 
-    @ObservationIgnored private let telemetryExtractor: TelemetryExtractionService
-    @ObservationIgnored private let telemetrySessionProvider: any TelemetrySessionProviding
-    @ObservationIgnored private let fileDiscoveryService = MP4DiscoveryService()
+    @ObservationIgnored private let analyzer: any TelemetryAnalyzing
+    @ObservationIgnored private let analysisLimiter = ConcurrencyLimiter(limit: AppViewModel.maxConcurrentAnalyses)
+    @ObservationIgnored private let exportWorkflow: ExportWorkflow
     @ObservationIgnored private let filePanelService: any FilePanelServicing
-    @ObservationIgnored private let exportService: any ExportServicing
-    @ObservationIgnored private let exportWorkflow: AppExportWorkflow
+    @ObservationIgnored private let fileDiscoveryService = MP4DiscoveryService()
+    @ObservationIgnored private let outputPathService = OutputPathService()
     @ObservationIgnored private let thumbnailService = ThumbnailService()
-    @ObservationIgnored private let maxConcurrentQuickScans = 2
-    @ObservationIgnored private let maxConcurrentHighlightPreviews = 1
     @ObservationIgnored private let betaExpirationStatus: BetaExpirationStatus
-    @ObservationIgnored private var queues = WorkQueueState()
+    /// The token identifies the current analysis run so a superseded run can never write its result.
+    @ObservationIgnored private var analysisTasks: [FileItem.ID: (token: UUID, task: Task<Void, Never>)] = [:]
+    @ObservationIgnored private var thumbnailTasks: [FileItem.ID: Task<Void, Never>] = [:]
     @ObservationIgnored private var processingTask: Task<Void, Never>?
 
     @ObservationIgnored private static let durationFormatter: DateComponentsFormatter = {
@@ -72,38 +68,23 @@ final class AppViewModel {
     }()
 
     init(
-        telemetryExtractor: TelemetryExtractionService? = nil,
-        exportService: (any ExportServicing)? = nil,
-        filePanelService: (any FilePanelServicing)? = nil,
+        analyzer: any TelemetryAnalyzing = TelemetryAnalyzer(),
+        exportService: any ExportServicing = ExportService(),
+        filePanelService: any FilePanelServicing = FilePanelService(),
         betaExpirationStatus: BetaExpirationStatus = .unrestricted
     ) {
-        let resolvedTelemetryExtractor = telemetryExtractor ?? BasicTelemetryExtractionService()
-        let resolvedExportService = exportService ?? ExportService(outputPathService: OutputPathService())
-        self.telemetryExtractor = resolvedTelemetryExtractor
-        self.telemetrySessionProvider = TelemetrySessionProvider(telemetryExtractor: resolvedTelemetryExtractor)
-        self.exportService = resolvedExportService
-        self.exportWorkflow = AppExportWorkflow(
-            telemetrySessionProvider: self.telemetrySessionProvider,
-            exportService: resolvedExportService
-        )
-        self.filePanelService = filePanelService ?? FilePanelService()
+        self.analyzer = analyzer
+        self.exportWorkflow = ExportWorkflow(exporter: exportService)
+        self.filePanelService = filePanelService
         self.betaExpirationStatus = betaExpirationStatus
         self.overlayTimeOffsetMilliseconds = UserDefaults.standard.object(forKey: PreferencesKey.overlayTimeOffsetMilliseconds) as? Double ?? 650
         self.isOverlayTimingDebugHUDEnabled = UserDefaults.standard.object(forKey: PreferencesKey.overlayTimingDebugHUDEnabled) as? Bool ?? false
-        if self.betaExpirationStatus.isExpired {
-            self.statusMessage = self.betaExpirationMessage
+        if betaExpirationStatus.isExpired {
+            self.statusMessage = betaExpirationMessage
         }
     }
 
-    // MARK: - Computed Properties
-
-    var selectedFileCount: Int {
-        droppedFiles.reduce(into: 0) { count, file in
-            if selectedFilePathKeys.contains(file.pathKey) {
-                count += 1
-            }
-        }
-    }
+    // MARK: - Derived State
 
     var isBetaExpired: Bool {
         betaExpirationStatus.isExpired
@@ -113,117 +94,105 @@ final class AppViewModel {
         betaExpirationStatus.message ?? "This beta build has expired. Install a newer build."
     }
 
-    var selectedInputURLs: [URL] {
-        droppedFiles
-            .filter { selectedFilePathKeys.contains($0.pathKey) && !$0.isFailed }
-            .map(\.url)
+    var includableFiles: [FileItem] {
+        files.filter { !$0.isFailed }
     }
 
-    var processedFiles: [DroppedFileItem] {
-        droppedFiles.filter {
-            if case .done = $0.quickScanStatus { return true }
+    var includedFiles: [FileItem] {
+        files.filter { $0.isIncluded && !$0.isFailed }
+    }
+
+    var includedFileCount: Int {
+        includedFiles.count
+    }
+
+    var readyFiles: [FileItem] {
+        files.filter { $0.analysis != nil }
+    }
+
+    var analyzingFiles: [FileItem] {
+        files.filter {
+            if case .analyzing = $0.status { return true }
             return false
         }
     }
 
-    var processingFiles: [DroppedFileItem] {
-        droppedFiles.filter {
-            if case .scanning = $0.quickScanStatus { return true }
+    var queuedFiles: [FileItem] {
+        files.filter {
+            if case .queued = $0.status { return true }
             return false
         }
     }
 
-    var pendingFiles: [DroppedFileItem] {
-        droppedFiles.filter {
-            if case .pending = $0.quickScanStatus { return true }
-            return false
-        }
+    var failedFiles: [FileItem] {
+        files.filter(\.isFailed)
     }
 
-    var goButtonTitle: String {
+    /// The file shown in the detail pane: the first highlighted sidebar row, else the first included file.
+    var primaryFile: FileItem? {
+        resolvePrimaryFile(files: files, sidebarSelection: sidebarSelection)
+    }
+
+    var exportButtonTitle: String {
         isProcessing ? "Exporting\u{2026}" : "Export"
     }
 
     var planOutputSummary: String {
-        guard selectedFileCount > 0 else { return "Select clips to continue" }
+        let count = includedFileCount
+        guard count > 0 else { return "Select clips to continue" }
         switch selectedMode {
         case .highlights:
             return "1 combined highlights reel"
         case .full:
-            return "\(selectedFileCount) full overlay file(s)"
+            return "\(count) full overlay file(s)"
         }
     }
 
     var planSelectionSummary: String {
-        "\(selectedFileCount) of \(droppedFiles.count) file(s)"
+        "\(includedFileCount) of \(files.count) file(s)"
     }
 
     var planDurationSummary: String {
-        guard selectedFileCount > 0 else { return "\u{2014}" }
-        let knownDurations = selectedQuickStats.compactMap(\.durationSeconds)
-        guard !knownDurations.isEmpty else { return "Calculating\u{2026}" }
-
-        let totalSeconds = knownDurations.reduce(0, +)
-        let formatted = Self.durationFormatter.string(from: totalSeconds) ?? "\(Int(totalSeconds))s"
-        let pendingCount = selectedFileCount - knownDurations.count
-        if pendingCount > 0 {
-            return "\(formatted) (\(pendingCount) pending)"
+        summarize { analyses in
+            let total = analyses.compactMap(\.durationSeconds).reduce(0, +)
+            return Self.durationFormatter.string(from: total) ?? "\(Int(total))s"
         }
-        return formatted
     }
 
     var planSizeSummary: String {
-        guard selectedFileCount > 0 else { return "\u{2014}" }
-        guard !selectedQuickStats.isEmpty else { return "Calculating\u{2026}" }
-
-        let totalBytes = selectedQuickStats.reduce(into: UInt64(0)) { sum, stats in
-            sum += stats.fileSizeBytes
+        summarize { analyses in
+            let total = analyses.reduce(into: UInt64(0)) { $0 += $1.fileSizeBytes }
+            return Self.byteCountFormatter.string(fromByteCount: Int64(min(total, UInt64(Int64.max))))
         }
-        let formatted = Self.byteCountFormatter.string(fromByteCount: Int64(min(totalBytes, UInt64(Int64.max))))
-        let pendingCount = selectedFileCount - selectedQuickStats.count
-        if pendingCount > 0 {
-            return "\(formatted) + \(pendingCount) pending"
-        }
-        return formatted
     }
 
     var planWOTSummary: String {
-        guard selectedFileCount > 0 else { return "\u{2014}" }
-        guard !selectedQuickStats.isEmpty else { return "Calculating\u{2026}" }
-
-        let totalWOT = selectedQuickStats.reduce(0.0) { $0 + $1.wotSeconds }
-        let pendingCount = selectedFileCount - selectedQuickStats.count
-        let base = String(format: "%.1f s", totalWOT)
-        if pendingCount > 0 {
-            return "\(base) + pending"
+        summarize { analyses in
+            String(format: "%.1f s", analyses.reduce(0.0) { $0 + $1.stats.wotSeconds })
         }
-        return base
     }
 
     var planPeakSpeedSummary: String {
-        guard selectedFileCount > 0 else { return "\u{2014}" }
-        guard let maxSpeed = selectedQuickStats.map(\.maxSpeedMPH).max() else { return "Calculating\u{2026}" }
-
-        let pendingCount = selectedFileCount - selectedQuickStats.count
-        let base = String(format: "%.0f mph", maxSpeed)
-        if pendingCount > 0 {
-            return "\(base) + pending"
+        summarize { analyses in
+            String(format: "%.0f mph", analyses.map(\.stats.maxSpeedMPH).max() ?? 0)
         }
-        return base
     }
 
-    private var selectedQuickStats: [QuickTelemetryStats] {
-        droppedFiles
-            .filter { selectedFilePathKeys.contains($0.pathKey) && !$0.isFailed }
-            .compactMap(\.quickStats)
+    private func summarize(_ format: ([FileAnalysis]) -> String) -> String {
+        let included = includedFiles
+        guard !included.isEmpty else { return "\u{2014}" }
+        let analyses = included.compactMap(\.analysis)
+        guard !analyses.isEmpty else { return "Calculating\u{2026}" }
+        let pendingCount = included.count - analyses.count
+        let base = format(analyses)
+        return pendingCount > 0 ? "\(base) (\(pendingCount) pending)" : base
     }
 
-    // MARK: - Public Actions
+    // MARK: - Adding and Removing Files
 
     func addDroppedURLs(_ urls: [URL]) {
         guard !enforceBetaExpirationIfNeeded() else { return }
         var collected: [URL] = []
-
         for url in urls {
             if url.hasDirectoryPath {
                 collected.append(contentsOf: fileDiscoveryService.discoverMP4Files(in: url))
@@ -232,51 +201,132 @@ final class AppViewModel {
             }
         }
 
-        if collected.isEmpty {
+        guard !collected.isEmpty else {
             statusMessage = "No MP4 files found in drop"
             return
         }
 
-        let currentByPath = Dictionary(uniqueKeysWithValues: droppedFiles.map { ($0.pathKey, $0) })
-        let deduped = fileDiscoveryService.dedupeByPath(collected)
-        var newlyAddedPaths: [String] = []
-        var merged = currentByPath
-
-        for url in deduped {
-            let key = url.standardizedFileURL.path
-            guard merged[key] == nil else { continue }
-            merged[key] = DroppedFileItem(url: url)
-            newlyAddedPaths.append(key)
-        }
+        let existingIDs = Set(files.map(\.id))
+        let newItems = fileDiscoveryService.dedupeByPath(collected)
+            .map { FileItem(url: $0) }
+            .filter { !existingIDs.contains($0.id) }
 
         withAnimation(.spring()) {
-            droppedFiles = merged.values.sorted { $0.url.lastPathComponent < $1.url.lastPathComponent }
+            files = (files + newItems).sorted { $0.fileName < $1.fileName }
         }
-        if selectedFilePathKeys.isEmpty {
-            selectedFilePathKeys = Set(droppedFiles.map(\.pathKey))
-        } else {
-            selectedFilePathKeys.formUnion(newlyAddedPaths)
+        if sidebarSelection.isEmpty, let first = files.first {
+            sidebarSelection = [first.id]
         }
-        enqueueQuickScans(for: newlyAddedPaths)
+        for item in newItems {
+            startAnalysis(for: item.id)
+        }
         updateReadyStatus()
     }
 
-    func setSelectedFilePathKeys(_ keys: Set<String>) {
-        selectedFilePathKeys = keys
+    func chooseAndAddFiles() {
+        guard !enforceBetaExpirationIfNeeded() else { return }
+        guard let urls = filePanelService.chooseFilesToAdd() else { return }
+        addDroppedURLs(urls)
+    }
+
+    /// Removes the rows highlighted in the sidebar (not the export checkboxes).
+    func removeSidebarSelection() {
+        removeFiles(ids: sidebarSelection)
+    }
+
+    func removeFiles(ids: Set<FileItem.ID>) {
+        guard !isProcessing, !ids.isEmpty else { return }
+        for id in ids {
+            cancelWork(for: id)
+        }
+        withAnimation(.spring()) {
+            files.removeAll { ids.contains($0.id) }
+        }
+        sidebarSelection.subtract(ids)
+        if sidebarSelection.isEmpty, let first = files.first {
+            sidebarSelection = [first.id]
+        }
         updateReadyStatus()
     }
 
-    func toggleSelectedFilePathKey(_ pathKey: String) {
-        if let file = droppedFiles.first(where: { $0.pathKey == pathKey }), file.isFailed {
-            return
+    func clearFiles() {
+        guard !isProcessing else { return }
+        for id in files.map(\.id) {
+            cancelWork(for: id)
         }
-        if selectedFilePathKeys.contains(pathKey) {
-            selectedFilePathKeys.remove(pathKey)
-        } else {
-            selectedFilePathKeys.insert(pathKey)
+        withAnimation(.spring()) {
+            files.removeAll()
+        }
+        sidebarSelection = []
+        progress = 0
+        activeFileName = nil
+        completionSummary = nil
+        isCompletionAlertPresented = false
+        rejectedFileSummaries = []
+        isRejectionAlertPresented = false
+        if !enforceBetaExpirationIfNeeded() {
+            statusMessage = Self.defaultReadyMessage
+        }
+    }
+
+    func reanalyze(ids: Set<FileItem.ID>) {
+        guard !enforceBetaExpirationIfNeeded(), !isProcessing else { return }
+        for id in ids {
+            cancelWork(for: id)
+            guard let index = index(of: id) else { continue }
+            files[index].thumbnail = nil
+            startAnalysis(for: id)
         }
         updateReadyStatus()
     }
+
+    func revealInFinder(urls: [URL]) {
+        guard !urls.isEmpty else { return }
+        NSWorkspace.shared.activateFileViewerSelecting(urls)
+    }
+
+    // MARK: - Export Inclusion
+
+    func setIncluded(_ isIncluded: Bool, for id: FileItem.ID) {
+        guard let index = index(of: id), !files[index].isFailed else { return }
+        files[index].isIncluded = isIncluded
+        updateReadyStatus()
+    }
+
+    func toggleIncluded(_ id: FileItem.ID) {
+        guard let file = files.first(where: { $0.id == id }) else { return }
+        setIncluded(!file.isIncluded, for: id)
+    }
+
+    func includeAll() {
+        for index in files.indices where !files[index].isFailed {
+            files[index].isIncluded = true
+        }
+        updateReadyStatus()
+    }
+
+    func excludeAll() {
+        for index in files.indices {
+            files[index].isIncluded = false
+        }
+        updateReadyStatus()
+    }
+
+    func isSegmentIncluded(_ segment: PlannedSegment, in id: FileItem.ID) -> Bool {
+        guard let file = files.first(where: { $0.id == id }) else { return false }
+        return !file.excludedSegmentKeys.contains(segment.key)
+    }
+
+    func toggleSegmentIncluded(_ segment: PlannedSegment, in id: FileItem.ID) {
+        guard let index = index(of: id) else { return }
+        if files[index].excludedSegmentKeys.contains(segment.key) {
+            files[index].excludedSegmentKeys.remove(segment.key)
+        } else {
+            files[index].excludedSegmentKeys.insert(segment.key)
+        }
+    }
+
+    // MARK: - Alerts
 
     func dismissCompletionAlert() {
         isCompletionAlertPresented = false
@@ -288,485 +338,206 @@ final class AppViewModel {
         rejectedFileSummaries = []
     }
 
-    func requestHighlightPreview(for pathKey: String) {
-        guard highlightPreviewSegmentsByPath[pathKey] == nil else { return }
-        enqueueHighlightPreview(for: pathKey)
-    }
+    // MARK: - Analysis
 
-    func invalidateHighlightPreviewCache() {
-        queues.highlightPreviewGeneration += 1
-        for task in queues.highlightPreviewTasksByPath.values {
-            task.cancel()
-        }
-        queues.pendingHighlightPreviewPaths.removeAll()
-        queues.activeHighlightPreviews = 0
-        queues.highlightPreviewTasksByPath.removeAll()
-        HighlightPreviewCacheStore.clearHighlightsOnly(
-            previewSegmentsByPath: &highlightPreviewSegmentsByPath,
-            tierByPath: &highlightTierByPath,
-            excludedByPath: &excludedHighlightSegmentsByPath
-        )
-    }
+    private func startAnalysis(for id: FileItem.ID) {
+        guard let index = index(of: id) else { return }
+        files[index].status = .queued
+        let url = files[index].url
+        let token = UUID()
+        let analyzer = self.analyzer
+        let limiter = self.analysisLimiter
 
-    func isHighlightSegmentIncluded(pathKey: String, segment: PlannedSegment) -> Bool {
-        HighlightPreviewCacheStore.isSegmentIncluded(
-            pathKey: pathKey,
-            segmentKey: segment.key,
-            excludedByPath: excludedHighlightSegmentsByPath
-        )
-    }
-
-    func highlightTier(pathKey: String, segment: PlannedSegment) -> HighlightTier {
-        HighlightPreviewCacheStore.highlightTier(
-            pathKey: pathKey,
-            segmentKey: segment.key,
-            tierByPath: highlightTierByPath
-        )
-    }
-
-    func toggleHighlightSegmentIncluded(pathKey: String, segment: PlannedSegment) {
-        HighlightPreviewCacheStore.toggleSegmentIncluded(
-            pathKey: pathKey,
-            segmentKey: segment.key,
-            excludedByPath: &excludedHighlightSegmentsByPath
-        )
-    }
-
-    func requestThumbnail(for pathKey: String, preferredSecond: Double?) {
-        guard thumbnailByPath[pathKey] == nil else { return }
-        guard queues.thumbnailTasksByPath[pathKey] == nil else { return }
-        guard let file = droppedFiles.first(where: { $0.pathKey == pathKey }) else { return }
-        guard case .done = file.quickScanStatus else { return }
-
-        let fallbackSecond = file.quickStats?.durationSeconds.map { max(0, $0 * 0.25) } ?? 0
-        let second = max(0, preferredSecond ?? fallbackSecond)
-        let url = file.url
-
-        let thumbnailService = self.thumbnailService
-        let task = Task.detached(priority: .utility) {
-            let imageData = await thumbnailService.renderThumbnailData(for: url, preferredSecond: second)
-            await MainActor.run {
-                self.queues.thumbnailTasksByPath[pathKey] = nil
-                guard let imageData, let image = NSImage(data: imageData) else { return }
-                self.thumbnailByPath[pathKey] = image
+        let task = Task {
+            let result: Result<FileAnalysis, Error>
+            do {
+                result = .success(try await limiter.run {
+                    await self.markAnalyzing(id: id, token: token)
+                    return try await analyzer.analyze(url)
+                })
+            } catch {
+                result = .failure(error)
             }
+            self.finishAnalysis(id: id, token: token, result: result)
         }
-        queues.thumbnailTasksByPath[pathKey] = task
+        analysisTasks[id] = (token, task)
     }
 
-    func revealInFinder(urls: [URL]) {
-        guard !urls.isEmpty else { return }
-        NSWorkspace.shared.activateFileViewerSelecting(urls)
+    private func markAnalyzing(id: FileItem.ID, token: UUID) {
+        guard analysisTasks[id]?.token == token, let index = index(of: id) else { return }
+        files[index].status = .analyzing
     }
 
-    func revealInputFile(pathKey: String) {
-        guard let file = droppedFiles.first(where: { $0.pathKey == pathKey }) else { return }
-        revealInFinder(urls: [file.url])
-    }
+    private func finishAnalysis(id: FileItem.ID, token: UUID, result: Result<FileAnalysis, Error>) {
+        guard analysisTasks[id]?.token == token else { return }
+        analysisTasks[id] = nil
+        guard let index = index(of: id) else { return }
 
-    func chooseAndAddFiles() {
-        guard !enforceBetaExpirationIfNeeded() else { return }
-        guard let urls = filePanelService.chooseFilesToAdd() else { return }
-        addDroppedURLs(urls)
-    }
-
-    func selectAll() {
-        setSelectedFilePathKeys(Set(droppedFiles.filter { !$0.isFailed }.map(\.pathKey)))
-    }
-
-    func deselectAll() {
-        setSelectedFilePathKeys([])
-    }
-
-    func removeSelectedFiles() {
-        guard !isProcessing else { return }
-        let keys = Array(selectedFilePathKeys)
-        for key in keys {
-            cancelWork(for: key)
+        switch result {
+        case let .success(analysis):
+            withAnimation(.easeInOut(duration: 0.3)) {
+                files[index].status = .ready(analysis)
+            }
+            requestThumbnail(for: id, at: analysis.stats.peakCombinedGSecond ?? (analysis.durationSeconds ?? 0) * 0.25)
+        case let .failure(error):
+            if error is CancellationError { return }
+            let analysisError = error as? TelemetryAnalysisError ?? .decodeFailed(error.localizedDescription)
+            withAnimation(.easeInOut(duration: 0.3)) {
+                files[index].status = .failed(analysisError)
+                files[index].isIncluded = false
+            }
+            rejectedFileSummaries.append("\(files[index].fileName): \(analysisError.userFacingReason)")
         }
-        withAnimation(.spring()) {
-            droppedFiles.removeAll { keys.contains($0.pathKey) }
-            selectedFilePathKeys.subtract(keys)
+
+        if analysisTasks.isEmpty, !rejectedFileSummaries.isEmpty {
+            isRejectionAlertPresented = true
         }
         updateReadyStatus()
     }
 
-    func removeFile(pathKey: String) {
-        guard !isProcessing else { return }
-        cancelWork(for: pathKey)
-        withAnimation(.spring()) {
-            droppedFiles.removeAll { $0.pathKey == pathKey }
-            selectedFilePathKeys.remove(pathKey)
+    /// The analysis for an input, waiting for an in-flight run or analyzing on demand.
+    private func analysis(for url: URL) async throws -> FileAnalysis {
+        let id = FileItem.id(for: url)
+        if let inFlight = analysisTasks[id]?.task {
+            await inFlight.value
         }
-        updateReadyStatus()
+        if let file = files.first(where: { $0.id == id }) {
+            if let analysis = file.analysis { return analysis }
+            if case let .failed(error) = file.status { throw error }
+        }
+        return try await analyzer.analyze(url)
     }
 
-    func reanalyzeFile(pathKey: String) {
-        guard !enforceBetaExpirationIfNeeded() else { return }
-        guard !isProcessing else { return }
-        guard let index = droppedFiles.firstIndex(where: { $0.pathKey == pathKey }) else { return }
-
-        cancelWork(for: pathKey)
-        droppedFiles[index].quickScanStatus = .pending
-        enqueueQuickScans(for: [pathKey])
-        updateReadyStatus()
-    }
-
-    func clearFiles() {
-        guard !isProcessing else { return }
-        queues.cancelAll()
-        withAnimation(.spring()) {
-            droppedFiles.removeAll()
-            selectedFilePathKeys.removeAll()
-            HighlightPreviewCacheStore.clearAll(
-                previewSegmentsByPath: &highlightPreviewSegmentsByPath,
-                tierByPath: &highlightTierByPath,
-                excludedByPath: &excludedHighlightSegmentsByPath,
-                thumbnailByPath: &thumbnailByPath
-            )
-        }
-        progress = 0
-        activeFileName = nil
-        highlightSegmentLines = []
-        highlightSegmentPreviewText = ""
-        completionSummary = nil
-        isCompletionAlertPresented = false
-        rejectedFileSummaries = []
-        isRejectionAlertPresented = false
-        if !enforceBetaExpirationIfNeeded() {
-            statusMessage = Self.defaultReadyMessage
+    private func requestThumbnail(for id: FileItem.ID, at second: Double) {
+        guard let file = files.first(where: { $0.id == id }), file.thumbnail == nil, thumbnailTasks[id] == nil else { return }
+        let url = file.url
+        let thumbnailService = self.thumbnailService
+        thumbnailTasks[id] = Task {
+            let data = await thumbnailService.renderThumbnailData(for: url, preferredSecond: second)
+            self.thumbnailTasks[id] = nil
+            guard !Task.isCancelled, let data, let image = NSImage(data: data), let index = self.index(of: id) else { return }
+            self.files[index].thumbnail = image
         }
     }
+
+    private func cancelWork(for id: FileItem.ID) {
+        analysisTasks.removeValue(forKey: id)?.task.cancel()
+        thumbnailTasks.removeValue(forKey: id)?.cancel()
+    }
+
+    // MARK: - Export
 
     func process() {
-        guard !enforceBetaExpirationIfNeeded() else { return }
-        guard !isProcessing else { return }
+        guard !enforceBetaExpirationIfNeeded(), !isProcessing else { return }
         completionSummary = nil
         isCompletionAlertPresented = false
-        let selected = selectedInputURLs
-        guard !selected.isEmpty else {
+        let inputs = includedFiles.map(\.url)
+        guard !inputs.isEmpty else {
             statusMessage = "Select at least one MP4 file first"
             return
         }
 
         guard let outputTarget = filePanelService.chooseOutputTarget(
-            for: selected,
+            for: inputs,
             mode: selectedMode,
-            defaultHighlightsReelOutputName: exportService.defaultHighlightsReelOutputName(for: selected)
+            defaultHighlightsReelOutputName: outputPathService.defaultHighlightsReelOutputName(for: inputs)
         ) else {
             statusMessage = "Export canceled"
             return
         }
 
-        processingTask = Task { [weak self] in
-            guard let self else { return }
-            await self.runProcessing(for: selected, mode: selectedMode, outputTarget: outputTarget)
+        let mode = selectedMode
+        processingTask = Task {
+            await self.runExport(inputs: inputs, mode: mode, outputTarget: outputTarget)
             self.processingTask = nil
         }
     }
 
     func cancelProcessing() {
         guard isProcessing else { return }
-        statusMessage = "Canceling export…"
+        statusMessage = "Canceling export\u{2026}"
         processingTask?.cancel()
     }
 
-    // MARK: - Queue Management
-
-    private func enqueueQuickScans(for pathKeys: [String]) {
-        for key in pathKeys where !queues.pendingQuickScanPaths.contains(key) && queues.quickScanTasksByPath[key] == nil {
-            queues.pendingQuickScanPaths.append(key)
-        }
-        launchQueuedQuickScansIfPossible()
-    }
-
-    private func launchQueuedQuickScansIfPossible() {
-        while queues.activeQuickScans < maxConcurrentQuickScans, !queues.pendingQuickScanPaths.isEmpty {
-            let key = queues.pendingQuickScanPaths.removeFirst()
-            guard let file = droppedFiles.first(where: { $0.pathKey == key }) else { continue }
-            guard queues.quickScanTasksByPath[key] == nil else { continue }
-            setQuickScanStatus(for: key, status: .scanning)
-            queues.activeQuickScans += 1
-
-            let extractor = telemetryExtractor
-            let task = Task.detached(priority: .background) { [url = file.url] in
-                do {
-                    let stats = try await extractor.quickScan(from: url)
-                    await MainActor.run {
-                        self.handleQuickScanFinished(for: key, result: .success(stats))
-                    }
-                } catch {
-                    await MainActor.run {
-                        self.handleQuickScanFinished(for: key, result: .failure(error))
-                    }
-                }
-            }
-            queues.quickScanTasksByPath[key] = task
-        }
-    }
-
-    private func handleQuickScanFinished(for pathKey: String, result: Result<QuickTelemetryStats, Error>) {
-        queues.quickScanTasksByPath[pathKey] = nil
-        queues.activeQuickScans = max(0, queues.activeQuickScans - 1)
-        switch result {
-        case let .success(stats):
-            setQuickScanStatus(for: pathKey, status: .done(stats))
-            requestThumbnail(for: pathKey, preferredSecond: stats.peakCombinedGSecond)
-            enqueueHighlightPreview(for: pathKey)
-        case let .failure(error):
-            setQuickScanStatus(for: pathKey, status: .failed(error.localizedDescription))
-            selectedFilePathKeys.remove(pathKey)
-            if let file = droppedFiles.first(where: { $0.pathKey == pathKey }) {
-                rejectedFileSummaries.append("\(file.fileName): \(file.failureReasonUserFacing)")
-            }
-        }
-        updateReadyStatus()
-        launchQueuedQuickScansIfPossible()
-
-        if queues.activeQuickScans == 0 && queues.pendingQuickScanPaths.isEmpty && !rejectedFileSummaries.isEmpty {
-            isRejectionAlertPresented = true
-        }
-    }
-
-    private func setQuickScanStatus(for pathKey: String, status: QuickScanStatus) {
-        guard let index = droppedFiles.firstIndex(where: { $0.pathKey == pathKey }) else { return }
-        withAnimation(.easeInOut(duration: 0.3)) {
-            droppedFiles[index].quickScanStatus = status
-        }
-    }
-
-    private func enqueueHighlightPreview(for pathKey: String) {
-        guard highlightPreviewSegmentsByPath[pathKey] == nil else { return }
-        guard queues.highlightPreviewTasksByPath[pathKey] == nil else { return }
-        guard !queues.pendingHighlightPreviewPaths.contains(pathKey) else { return }
-        guard let file = droppedFiles.first(where: { $0.pathKey == pathKey }) else { return }
-        guard case .done = file.quickScanStatus else { return }
-
-        queues.pendingHighlightPreviewPaths.append(pathKey)
-        launchQueuedHighlightPreviewsIfPossible()
-    }
-
-    private func launchQueuedHighlightPreviewsIfPossible() {
-        while queues.activeHighlightPreviews < maxConcurrentHighlightPreviews, !queues.pendingHighlightPreviewPaths.isEmpty {
-            let pathKey = queues.pendingHighlightPreviewPaths.removeFirst()
-            guard highlightPreviewSegmentsByPath[pathKey] == nil else { continue }
-            guard let file = droppedFiles.first(where: { $0.pathKey == pathKey }) else { continue }
-            guard case .done = file.quickScanStatus else { continue }
-
-            queues.activeHighlightPreviews += 1
-            let selectedFilter = selectedHighlightFilterMode
-            let generation = queues.highlightPreviewGeneration
-            let task = Task { [url = file.url, generation] in
-                defer { self.handleHighlightPreviewFinished(for: pathKey) }
-                do {
-                    let preview = try await self.telemetrySessionProvider.extractTelemetryForFilterWithTiering(
-                        from: url,
-                        filterMode: selectedFilter
-                    )
-                    guard !Task.isCancelled else { return }
-                    guard generation == self.queues.highlightPreviewGeneration else { return }
-                    guard self.droppedFiles.contains(where: { $0.pathKey == pathKey }) else { return }
-                    self.highlightPreviewSegmentsByPath[pathKey] = preview.session.highlightSegments
-                    self.highlightTierByPath[pathKey] = preview.tierBySegmentKey
-                    self.pruneExcludedHighlights(for: pathKey, segments: preview.session.highlightSegments)
-                } catch {
-                    return
-                }
-            }
-            queues.highlightPreviewTasksByPath[pathKey] = task
-        }
-    }
-
-    private func handleHighlightPreviewFinished(for pathKey: String) {
-        queues.highlightPreviewTasksByPath[pathKey] = nil
-        queues.activeHighlightPreviews = max(0, queues.activeHighlightPreviews - 1)
-        launchQueuedHighlightPreviewsIfPossible()
-    }
-
-    private func cancelWork(for pathKey: String) {
-        if let task = queues.quickScanTasksByPath[pathKey] {
-            task.cancel()
-            queues.quickScanTasksByPath[pathKey] = nil
-            queues.activeQuickScans = max(0, queues.activeQuickScans - 1)
-        }
-        if let task = queues.highlightPreviewTasksByPath[pathKey] {
-            task.cancel()
-            queues.highlightPreviewTasksByPath[pathKey] = nil
-            queues.activeHighlightPreviews = max(0, queues.activeHighlightPreviews - 1)
-        }
-        if let task = queues.thumbnailTasksByPath[pathKey] {
-            task.cancel()
-            queues.thumbnailTasksByPath[pathKey] = nil
-        }
-
-        queues.pendingQuickScanPaths.removeAll { $0 == pathKey }
-        queues.pendingHighlightPreviewPaths.removeAll { $0 == pathKey }
-        HighlightPreviewCacheStore.removePath(
-            pathKey,
-            previewSegmentsByPath: &highlightPreviewSegmentsByPath,
-            tierByPath: &highlightTierByPath,
-            excludedByPath: &excludedHighlightSegmentsByPath,
-            thumbnailByPath: &thumbnailByPath
-        )
-
-        launchQueuedQuickScansIfPossible()
-        launchQueuedHighlightPreviewsIfPossible()
-    }
-
-    private func updateReadyStatus() {
+    func runExport(inputs: [URL], mode: ProcessingMode, outputTarget: OutputTarget) async {
         guard !enforceBetaExpirationIfNeeded() else { return }
-        let totalCount = droppedFiles.count
-        let scannedCount = droppedFiles.reduce(into: 0) { count, file in
-            if case .done = file.quickScanStatus { count += 1 }
-            else if case .failed = file.quickScanStatus { count += 1 }
-        }
-        let pendingCount = droppedFiles.reduce(into: 0) { count, file in
-            if case .pending = file.quickScanStatus { count += 1 }
-            else if case .scanning = file.quickScanStatus { count += 1 }
-        }
-
-        if totalCount == 0 {
-            statusMessage = Self.defaultReadyMessage
-            return
-        }
-
-        selectedFilePathKeys = selectedFilePathKeys.intersection(Set(droppedFiles.map(\.pathKey)))
-        let validPathKeys = Set(droppedFiles.map(\.pathKey))
-        for (pathKey, task) in queues.highlightPreviewTasksByPath where !validPathKeys.contains(pathKey) {
-            task.cancel()
-        }
-        for (pathKey, task) in queues.thumbnailTasksByPath where !validPathKeys.contains(pathKey) {
-            task.cancel()
-        }
-        HighlightPreviewCacheStore.retainOnly(
-            validPathKeys: validPathKeys,
-            previewSegmentsByPath: &highlightPreviewSegmentsByPath,
-            tierByPath: &highlightTierByPath,
-            excludedByPath: &excludedHighlightSegmentsByPath,
-            thumbnailByPath: &thumbnailByPath
-        )
-        queues.highlightPreviewTasksByPath = queues.highlightPreviewTasksByPath.filter { validPathKeys.contains($0.key) }
-        queues.pendingHighlightPreviewPaths = queues.pendingHighlightPreviewPaths.filter { validPathKeys.contains($0) }
-        queues.thumbnailTasksByPath = queues.thumbnailTasksByPath.filter { validPathKeys.contains($0.key) }
-        let selectedCount = selectedFileCount
-
-        if pendingCount > 0 {
-            statusMessage = "\(totalCount) file(s), \(selectedCount) selected \u{2022} scanned \(scannedCount)/\(totalCount)"
-        } else {
-            statusMessage = "\(totalCount) file(s), \(selectedCount) selected \u{2022} scanned \(scannedCount)/\(totalCount) \u{2022} ready"
-        }
-    }
-
-    // MARK: - Export Orchestration
-
-    private func runProcessing(for inputs: [URL], mode: ProcessingMode, outputTarget: OutputTarget) async {
         isProcessing = true
         progress = 0
         activeFileName = nil
-        highlightSegmentLines = []
-        highlightSegmentPreviewText = ""
-
         defer {
             isProcessing = false
             activeFileName = nil
         }
 
+        let onUpdate: @MainActor (ExportWorkflow.Update) -> Void = { [weak self] update in
+            self?.apply(update)
+        }
+        let result: ExportWorkflow.Result
         switch mode {
         case .full:
-            await runFullExports(inputs: inputs, outputTarget: outputTarget)
+            result = await exportWorkflow.runFullExports(
+                inputs: inputs,
+                outputTarget: outputTarget,
+                overlayOptions: HighlightsOverlayOptions(
+                    timeOffsetSeconds: overlayTimeOffsetMilliseconds / 1000.0,
+                    debugHUDEnabled: false
+                ),
+                analysis: { try await self.analysis(for: $0) },
+                onUpdate: onUpdate
+            )
         case .highlights:
-            await runHighlightsReelExport(inputs: inputs, outputTarget: outputTarget)
-        }
-    }
-
-    func runFullExports(inputs: [URL], outputTarget: OutputTarget) async {
-        guard !enforceBetaExpirationIfNeeded() else { return }
-        let result = await exportWorkflow.runFullExports(
-            inputs: inputs,
-            outputTarget: outputTarget,
-            overlayTimeOffsetMilliseconds: overlayTimeOffsetMilliseconds,
-            hooks: makeExportWorkflowHooks()
-        )
-        applyExportWorkflowResult(result)
-    }
-
-    private func runHighlightsReelExport(inputs: [URL], outputTarget: OutputTarget) async {
-        guard !enforceBetaExpirationIfNeeded() else { return }
-        let result = await exportWorkflow.runHighlightsReelExport(
-            inputs: inputs,
-            outputTarget: outputTarget,
-            selectedHighlightFilterMode: selectedHighlightFilterMode,
-            overlayTimeOffsetMilliseconds: overlayTimeOffsetMilliseconds,
-            isOverlayTimingDebugHUDEnabled: isOverlayTimingDebugHUDEnabled,
-            includedSegments: { input, segments in
-                self.includedSegments(for: input, from: segments)
-            },
-            hooks: makeExportWorkflowHooks()
-        )
-        applyExportWorkflowResult(result)
-    }
-
-    func mergeMaybeInterestingSession(
-        maybeSession: TelemetrySession,
-        bestSession: TelemetrySession
-    ) -> (session: TelemetrySession, tierBySegmentKey: [PlannedSegmentKey: HighlightTier]) {
-        telemetrySessionProvider.mergeMaybeInterestingSession(
-            maybeSession: maybeSession,
-            bestSession: bestSession
-        )
-    }
-
-    private func makeExportWorkflowHooks() -> ExportWorkflowHooks {
-        ExportWorkflowHooks(
-            setStatusMessage: { message in
-                self.statusMessage = message
-            },
-            setProgress: { progress in
-                self.progress = progress
-            },
-            setActiveFileName: { fileName in
-                self.activeFileName = fileName
-            },
-            setHighlightPreview: { lines, text in
-                self.highlightSegmentLines = lines
-                self.highlightSegmentPreviewText = text
-            }
-        )
-    }
-
-    private func applyExportWorkflowResult(_ result: ExportWorkflowResult) {
-        statusMessage = result.statusMessage
-        if let progress = result.progress {
-            self.progress = progress
-        }
-        if let completion = result.completion {
-            presentCompletion(
-                title: completion.title,
-                message: completion.message,
-                outputURLs: completion.outputURLs
+            result = await exportWorkflow.runHighlightsReelExport(
+                inputs: inputs,
+                outputTarget: outputTarget,
+                filterMode: highlightFilterMode,
+                overlayOptions: HighlightsOverlayOptions(
+                    timeOffsetSeconds: overlayTimeOffsetMilliseconds / 1000.0,
+                    debugHUDEnabled: isOverlayTimingDebugHUDEnabled
+                ),
+                analysis: { try await self.analysis(for: $0) },
+                includedSegments: { url, segments in
+                    self.files.first(where: { $0.id == FileItem.id(for: url) })?.includedHighlights(from: segments) ?? segments
+                },
+                onUpdate: onUpdate
             )
         }
+
+        statusMessage = result.statusMessage
+        if let finalProgress = result.progress {
+            progress = finalProgress
+        }
+        if let completion = result.completion {
+            completionSummary = completion
+            isCompletionAlertPresented = true
+        }
     }
 
-    private func presentCompletion(title: String, message: String, outputURLs: [URL]) {
-        completionSummary = ProcessingCompletionSummary(title: title, message: message, outputURLs: outputURLs)
-        isCompletionAlertPresented = true
+    private func apply(_ update: ExportWorkflow.Update) {
+        switch update {
+        case let .status(message):
+            statusMessage = message
+        case let .progress(value):
+            progress = value
+        case let .activeFile(name):
+            activeFileName = name
+        }
     }
 
-    private func includedSegments(for input: URL, from segments: [PlannedSegment]) -> [PlannedSegment] {
-        HighlightPreviewCacheStore.includedSegments(
-            pathKey: input.standardizedFileURL.path,
-            from: segments,
-            excludedByPath: excludedHighlightSegmentsByPath
-        )
+    // MARK: - Helpers
+
+    private func index(of id: FileItem.ID) -> Int? {
+        files.firstIndex { $0.id == id }
     }
 
-    private func pruneExcludedHighlights(for pathKey: String, segments: [PlannedSegment]) {
-        HighlightPreviewCacheStore.pruneExcludedHighlights(
-            for: pathKey,
-            segments: segments,
-            excludedByPath: &excludedHighlightSegmentsByPath
-        )
+    private func updateReadyStatus() {
+        guard !isProcessing, !enforceBetaExpirationIfNeeded() else { return }
+        guard !files.isEmpty else {
+            statusMessage = Self.defaultReadyMessage
+            return
+        }
+        let scannedCount = files.filter { !$0.isPending }.count
+        let base = "\(files.count) file(s), \(includedFileCount) selected \u{2022} scanned \(scannedCount)/\(files.count)"
+        statusMessage = scannedCount == files.count ? "\(base) \u{2022} ready" : base
     }
 
     @discardableResult
@@ -775,35 +546,9 @@ final class AppViewModel {
         statusMessage = betaExpirationMessage
         return true
     }
+}
 
-    private struct WorkQueueState {
-        var activeQuickScans = 0
-        var activeHighlightPreviews = 0
-        var pendingQuickScanPaths: [String] = []
-        var pendingHighlightPreviewPaths: [String] = []
-        var quickScanTasksByPath: [String: Task<Void, Never>] = [:]
-        var highlightPreviewTasksByPath: [String: Task<Void, Never>] = [:]
-        var highlightPreviewGeneration = 0
-        var thumbnailTasksByPath: [String: Task<Void, Never>] = [:]
-
-        mutating func cancelAll() {
-            for task in quickScanTasksByPath.values {
-                task.cancel()
-            }
-            for task in highlightPreviewTasksByPath.values {
-                task.cancel()
-            }
-            for task in thumbnailTasksByPath.values {
-                task.cancel()
-            }
-
-            activeQuickScans = 0
-            activeHighlightPreviews = 0
-            pendingQuickScanPaths.removeAll()
-            pendingHighlightPreviewPaths.removeAll()
-            quickScanTasksByPath.removeAll()
-            highlightPreviewTasksByPath.removeAll()
-            thumbnailTasksByPath.removeAll()
-        }
-    }
+/// The first highlighted sidebar row in list order, else the first included file.
+func resolvePrimaryFile(files: [FileItem], sidebarSelection: Set<FileItem.ID>) -> FileItem? {
+    files.first { sidebarSelection.contains($0.id) } ?? files.first { $0.isIncluded }
 }

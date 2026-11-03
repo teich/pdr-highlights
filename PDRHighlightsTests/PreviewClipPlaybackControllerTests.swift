@@ -1,5 +1,6 @@
 import AVFoundation
 import Foundation
+import PDRCore
 import Testing
 @testable import PDRHighlights
 
@@ -96,8 +97,8 @@ private final class FakePreviewPlayer: PreviewPlaybackControlling {
     }
 
     private var nextObserverID = 1
-    private var seekCompletions: [(Bool) -> Void] = []
-    private var observersByID: [Int: (CMTime) -> Void] = [:]
+    private var seekCompletions: [@Sendable (Bool) -> Void] = []
+    private var observersByID: [Int: @Sendable (CMTime) -> Void] = [:]
 
     private(set) var operations: [Operation] = []
     private(set) var pauseCount = 0
@@ -121,7 +122,7 @@ private final class FakePreviewPlayer: PreviewPlaybackControlling {
         to time: CMTime,
         toleranceBefore: CMTime,
         toleranceAfter: CMTime,
-        completionHandler: @escaping (Bool) -> Void
+        completionHandler: @escaping @Sendable (Bool) -> Void
     ) {
         operations.append(.seek(time.seconds))
         seekCompletions.append(completionHandler)
@@ -130,7 +131,7 @@ private final class FakePreviewPlayer: PreviewPlaybackControlling {
     func addPeriodicTimeObserver(
         forInterval interval: CMTime,
         queue: DispatchQueue?,
-        using block: @escaping (CMTime) -> Void
+        using block: @escaping @Sendable (CMTime) -> Void
     ) -> Any {
         let token = ObserverToken(id: nextObserverID)
         nextObserverID += 1

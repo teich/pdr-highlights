@@ -6,6 +6,10 @@
 	objectVersion = 77;
 	objects = {
 
+/* Begin PBXBuildFile section */
+		BA1E00D02F42739100C98936 /* PDRCore in Frameworks */ = {isa = PBXBuildFile; productRef = BA1E00D22F42739100C98936 /* PDRCore */; };
+/* End PBXBuildFile section */
+
 /* Begin PBXContainerItemProxy section */
 		BA1E00BF2F42739100C98936 /* PBXContainerItemProxy */ = {
 			isa = PBXContainerItemProxy;
@@ -39,6 +43,7 @@
 			isa = PBXFrameworksBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
+				BA1E00D02F42739100C98936 /* PDRCore in Frameworks */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -91,6 +96,7 @@
 			);
 			name = PDRHighlights;
 			packageProductDependencies = (
+				BA1E00D22F42739100C98936 /* PDRCore */,
 			);
 			productName = PDRHighlights;
 			productReference = BA1E00962F42739000C98936 /* PDRHighlights.app */;
@@ -147,6 +153,9 @@
 			);
 			mainGroup = BA1E008D2F42739000C98936;
 			minimizedProjectReferenceProxies = 1;
+			packageReferences = (
+				BA1E00D12F42739100C98936 /* XCLocalSwiftPackageReference "Packages/PDRCore" */,
+			);
 			preferredProjectObjectVersion = 77;
 			productRefGroup = BA1E00972F42739000C98936 /* Products */;
 			projectDirPath = "";
@@ -401,7 +410,7 @@
 				SWIFT_DEFAULT_ACTOR_ISOLATION = MainActor;
 				SWIFT_EMIT_LOC_STRINGS = YES;
 				SWIFT_UPCOMING_FEATURE_MEMBER_IMPORT_VISIBILITY = YES;
-				SWIFT_VERSION = 5.0;
+				SWIFT_VERSION = 6.0;
 				XROS_DEPLOYMENT_TARGET = 26.2;
 			};
 			name = Debug;
@@ -465,7 +474,7 @@
 				SWIFT_DEFAULT_ACTOR_ISOLATION = MainActor;
 				SWIFT_EMIT_LOC_STRINGS = YES;
 				SWIFT_UPCOMING_FEATURE_MEMBER_IMPORT_VISIBILITY = YES;
-				SWIFT_VERSION = 5.0;
+				SWIFT_VERSION = 6.0;
 				XROS_DEPLOYMENT_TARGET = 26.2;
 			};
 			name = Release;
@@ -489,7 +498,7 @@
 				SDKROOT = auto;
 				SUPPORTED_PLATFORMS = macosx;
 				SWIFT_EMIT_LOC_STRINGS = NO;
-				SWIFT_VERSION = 5.0;
+				SWIFT_VERSION = 6.0;
 				TEST_HOST = "$(BUILT_PRODUCTS_DIR)/PDRHighlights.app/Contents/MacOS/PDRHighlights";
 				TEST_TARGET_NAME = PDRHighlights;
 			};
@@ -514,7 +523,7 @@
 				SDKROOT = auto;
 				SUPPORTED_PLATFORMS = macosx;
 				SWIFT_EMIT_LOC_STRINGS = NO;
-				SWIFT_VERSION = 5.0;
+				SWIFT_VERSION = 6.0;
 				TEST_HOST = "$(BUILT_PRODUCTS_DIR)/PDRHighlights.app/Contents/MacOS/PDRHighlights";
 				TEST_TARGET_NAME = PDRHighlights;
 			};
@@ -551,6 +560,20 @@
 			defaultConfigurationName = Release;
 		};
 /* End XCConfigurationList section */
+
+/* Begin XCLocalSwiftPackageReference section */
+		BA1E00D12F42739100C98936 /* XCLocalSwiftPackageReference "Packages/PDRCore" */ = {
+			isa = XCLocalSwiftPackageReference;
+			relativePath = Packages/PDRCore;
+		};
+/* End XCLocalSwiftPackageReference section */
+
+/* Begin XCSwiftPackageProductDependency section */
+		BA1E00D22F42739100C98936 /* PDRCore */ = {
+			isa = XCSwiftPackageProductDependency;
+			productName = PDRCore;
+		};
+/* End XCSwiftPackageProductDependency section */
 	};
 	rootObject = BA1E008E2F42739000C98936 /* Project object */;
 }

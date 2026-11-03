@@ -1,23 +1,23 @@
 import AppKit
+import PDRCore
 import SwiftUI
 
 struct SidebarView: View {
     var viewModel: AppViewModel
-    @Binding var tableSelection: Set<String>
-    @Binding var hoveredPathKey: String?
+    @State private var hoveredFileID: FileItem.ID?
 
     var body: some View {
         VStack(spacing: 0) {
             HStack(spacing: 8) {
                 TriStateCheckbox(state: masterCheckboxState) { includeAll in
                     if includeAll {
-                        viewModel.selectAll()
+                        viewModel.includeAll()
                     } else {
-                        viewModel.deselectAll()
+                        viewModel.excludeAll()
                     }
                 }
                 .frame(width: 24, height: 24)
-                .disabled(viewModel.droppedFiles.isEmpty || viewModel.isBetaExpired)
+                .disabled(viewModel.files.isEmpty || viewModel.isBetaExpired)
 
                 Text("Include In Export")
                     .font(.subheadline.weight(.semibold))
@@ -25,7 +25,7 @@ struct SidebarView: View {
 
                 Spacer()
 
-                Text("\(viewModel.selectedFilePathKeys.count)/\(viewModel.droppedFiles.filter { !$0.isFailed }.count)")
+                Text("\(viewModel.includedFileCount)/\(viewModel.includableFiles.count)")
                     .font(.caption.monospacedDigit())
                     .foregroundStyle(.secondary)
             }
@@ -34,22 +34,25 @@ struct SidebarView: View {
 
             Divider()
 
-            List(selection: $tableSelection) {
-                if !viewModel.processedFiles.isEmpty {
-                    sidebarSection(title: "Processed", files: viewModel.processedFiles)
+            List(selection: sidebarSelection) {
+                if !viewModel.readyFiles.isEmpty {
+                    sidebarSection(title: "Processed", files: viewModel.readyFiles)
                 }
-                if !viewModel.processingFiles.isEmpty {
-                    sidebarSection(title: "Processing", files: viewModel.processingFiles)
+                if !viewModel.analyzingFiles.isEmpty {
+                    sidebarSection(title: "Processing", files: viewModel.analyzingFiles)
                 }
-                if !viewModel.pendingFiles.isEmpty {
-                    sidebarSection(title: "Pending", files: viewModel.pendingFiles)
+                if !viewModel.queuedFiles.isEmpty {
+                    sidebarSection(title: "Pending", files: viewModel.queuedFiles)
+                }
+                if !viewModel.failedFiles.isEmpty {
+                    sidebarSection(title: "Skipped", files: viewModel.failedFiles)
                 }
             }
             .listStyle(.sidebar)
             .onKeyPress(.space) {
                 guard !viewModel.isBetaExpired else { return .ignored }
-                guard let focusedPathKey = tableSelection.first else { return .ignored }
-                viewModel.toggleSelectedFilePathKey(focusedPathKey)
+                guard let focused = viewModel.primaryFile, viewModel.sidebarSelection.contains(focused.id) else { return .ignored }
+                viewModel.toggleIncluded(focused.id)
                 return .handled
             }
 
@@ -68,7 +71,7 @@ struct SidebarView: View {
                 Button("Clear", role: .destructive) {
                     viewModel.clearFiles()
                 }
-                .disabled(viewModel.droppedFiles.isEmpty || viewModel.isProcessing)
+                .disabled(viewModel.files.isEmpty || viewModel.isProcessing)
             }
             .padding(12)
         }
@@ -88,7 +91,7 @@ struct SidebarView: View {
                     description: Text(viewModel.betaExpirationMessage)
                 )
                 .padding()
-            } else if viewModel.droppedFiles.isEmpty {
+            } else if viewModel.files.isEmpty {
                 ContentUnavailableView(
                     "No Files Yet",
                     systemImage: "film.stack",
@@ -99,9 +102,16 @@ struct SidebarView: View {
         }
     }
 
+    private var sidebarSelection: Binding<Set<FileItem.ID>> {
+        Binding(
+            get: { viewModel.sidebarSelection },
+            set: { viewModel.sidebarSelection = $0 }
+        )
+    }
+
     private var masterCheckboxState: NSControl.StateValue {
-        let selectableCount = viewModel.droppedFiles.filter { !$0.isFailed }.count
-        let selected = viewModel.selectedFilePathKeys.count
+        let selectableCount = viewModel.includableFiles.count
+        let selected = viewModel.includedFileCount
 
         if selectableCount == 0 || selected == 0 {
             return .off
@@ -112,17 +122,17 @@ struct SidebarView: View {
         return .mixed
     }
 
-    private func sidebarSection(title: String, files: [DroppedFileItem]) -> some View {
+    private func sidebarSection(title: String, files: [FileItem]) -> some View {
         Section {
             ForEach(files) { file in
                 sidebarRow(for: file)
-                    .tag(file.pathKey)
+                    .tag(file.id)
                     .listRowInsets(EdgeInsets(top: 4, leading: 8, bottom: 4, trailing: 8))
                     .listRowBackground(
                         RoundedRectangle(cornerRadius: 8)
                             .fill(
                                 Color.secondary.opacity(
-                                    hoveredPathKey == file.pathKey && !tableSelection.contains(file.pathKey) ? 0.10 : 0.0
+                                    hoveredFileID == file.id && !viewModel.sidebarSelection.contains(file.id) ? 0.10 : 0.0
                                 )
                             )
                     )
@@ -133,27 +143,26 @@ struct SidebarView: View {
         }
     }
 
-    private func sidebarRow(for file: DroppedFileItem) -> some View {
+    private func sidebarRow(for file: FileItem) -> some View {
         return HStack(alignment: .center, spacing: 10) {
             Button {
-                viewModel.toggleSelectedFilePathKey(file.pathKey)
+                viewModel.toggleIncluded(file.id)
             } label: {
-                Image(systemName: viewModel.selectedFilePathKeys.contains(file.pathKey) ? "checkmark.circle.fill" : "circle")
+                Image(systemName: file.isIncluded ? "checkmark.circle.fill" : "circle")
                     .font(.system(size: 20, weight: .semibold))
                     .foregroundStyle(
                         file.isFailed
                             ? Color.secondary.opacity(0.35)
-                            : viewModel.selectedFilePathKeys.contains(file.pathKey) ? Color.accentColor : Color.secondary
+                            : file.isIncluded ? Color.accentColor : Color.secondary
                     )
             }
             .buttonStyle(.plain)
             .frame(width: 24, height: 40, alignment: .center)
-            .disabled(file.isFailed)
             .disabled(file.isFailed || viewModel.isBetaExpired)
-            .accessibilityLabel(viewModel.selectedFilePathKeys.contains(file.pathKey) ? "Deselect \(file.fileName)" : "Select \(file.fileName)")
+            .accessibilityLabel(file.isIncluded ? "Deselect \(file.fileName)" : "Select \(file.fileName)")
 
             Group {
-                if let thumbnail = viewModel.thumbnailByPath[file.pathKey] {
+                if let thumbnail = file.thumbnail {
                     Image(nsImage: thumbnail)
                         .resizable()
                         .scaledToFill()
@@ -188,7 +197,7 @@ struct SidebarView: View {
                 }
                 .font(.subheadline)
 
-                Text(file.quickStatsSummary)
+                Text(file.statsSummary)
                     .font(.subheadline.weight(.semibold))
                     .monospacedDigit()
                     .foregroundStyle(.secondary)
@@ -202,59 +211,31 @@ struct SidebarView: View {
         .contentShape(Rectangle())
         .onHover { inside in
             if inside {
-                hoveredPathKey = file.pathKey
-            } else if hoveredPathKey == file.pathKey {
-                hoveredPathKey = nil
+                hoveredFileID = file.id
+            } else if hoveredFileID == file.id {
+                hoveredFileID = nil
             }
         }
         .contextMenu {
-            let targetPathKeys = contextTargetPathKeys(for: file.pathKey)
+            let targets = contextTargets(for: file.id)
 
-            Button(contextActionTitle(single: "Reveal In Finder", plural: "Reveal in Finder", count: targetPathKeys.count)) {
-                revealFilesInFinder(pathKeys: targetPathKeys)
+            Button(contextActionTitle(single: "Reveal In Finder", plural: "Reveal in Finder", count: targets.count)) {
+                viewModel.revealInFinder(urls: viewModel.files.filter { targets.contains($0.id) }.map(\.url))
             }
-            Button(contextActionTitle(single: "Re-Analyze", plural: "Re-Analyze Selected", count: targetPathKeys.count)) {
-                reanalyzeFiles(pathKeys: targetPathKeys)
+            Button(contextActionTitle(single: "Re-Analyze", plural: "Re-Analyze Selected", count: targets.count)) {
+                viewModel.reanalyze(ids: targets)
             }
             .disabled(viewModel.isBetaExpired)
             Divider()
-            Button(contextActionTitle(single: "Remove", plural: "Remove Selected", count: targetPathKeys.count), role: .destructive) {
-                removeFiles(pathKeys: targetPathKeys)
+            Button(contextActionTitle(single: "Remove", plural: "Remove Selected", count: targets.count), role: .destructive) {
+                viewModel.removeFiles(ids: targets)
             }
         }
     }
 
-    private func contextTargetPathKeys(for clickedPathKey: String) -> [String] {
-        let selected = tableSelection
-        if selected.contains(clickedPathKey), !selected.isEmpty {
-            return orderedPathKeys(from: selected)
-        }
-        return [clickedPathKey]
-    }
-
-    private func orderedPathKeys(from pathKeys: Set<String>) -> [String] {
-        let rankByPath = Dictionary(uniqueKeysWithValues: viewModel.droppedFiles.enumerated().map { ($0.element.pathKey, $0.offset) })
-        return pathKeys.sorted { (rankByPath[$0] ?? .max) < (rankByPath[$1] ?? .max) }
-    }
-
-    private func revealFilesInFinder(pathKeys: [String]) {
-        let pathSet = Set(pathKeys)
-        let urls = viewModel.droppedFiles
-            .filter { pathSet.contains($0.pathKey) }
-            .map(\.url)
-        viewModel.revealInFinder(urls: urls)
-    }
-
-    private func reanalyzeFiles(pathKeys: [String]) {
-        for pathKey in pathKeys {
-            viewModel.reanalyzeFile(pathKey: pathKey)
-        }
-    }
-
-    private func removeFiles(pathKeys: [String]) {
-        for pathKey in pathKeys {
-            viewModel.removeFile(pathKey: pathKey)
-        }
+    /// A right-click acts on the whole highlighted selection when the clicked row is part of it.
+    private func contextTargets(for clickedID: FileItem.ID) -> Set<FileItem.ID> {
+        viewModel.sidebarSelection.contains(clickedID) ? viewModel.sidebarSelection : [clickedID]
     }
 
     private func contextActionTitle(single: String, plural: String, count: Int) -> String {
@@ -277,16 +258,16 @@ struct SidebarView: View {
             )
     }
 
-    private func statusBadgeModel(for file: DroppedFileItem) -> (label: String, tint: Color)? {
-        switch file.quickScanStatus {
-        case .pending:
+    private func statusBadgeModel(for file: FileItem) -> (label: String, tint: Color)? {
+        switch file.status {
+        case .queued:
             return ("Queued", .secondary)
-        case .scanning:
+        case .analyzing:
             return ("Scanning", .orange)
-        case .done:
+        case .ready:
             return nil
-        case .failed:
-            return (file.failureReasonUserFacing, .red)
+        case let .failed(error):
+            return (error.userFacingReason, .red)
         }
     }
 }
